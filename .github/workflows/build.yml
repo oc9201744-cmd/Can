@@ -377,6 +377,9 @@ jobs:
           let runId = 0;
 
           export const piperReady = () => !!tts;
+          // Piper output is quiet; boost with soft clipping (tanh) so it stays clean when loud.
+          const GAIN = 2.2;
+          const boost = (s: any): number[] => { const o = new Array(s.length); for (let i = 0; i < s.length; i++) o[i] = Math.tanh(s[i] * GAIN); return o; };
           export const piperError = () => lastErr;
           const msg = (e: any) => String(e?.message ?? e);
 
@@ -476,7 +479,7 @@ jobs:
                   if (id !== runId || !c?.samples?.length) return;
                   if (!startAt) { startAt = Date.now(); clearTimeout(watchdog); }
                   total += c.samples.length;
-                  engine.writePcmChunk(c.samples);
+                  engine.writePcmChunk(boost(c.samples));
                 },
                 onEnd: () => { finish(); },
                 onError: (e: any) => { streamErr = msg(e); finish(); },
@@ -494,7 +497,7 @@ jobs:
             }
             try {
               const audio = await engine.generateSpeech(sentence, { sid: 0, speed: 1.0 });
-              const s: number[] = audio.samples;
+              const s: number[] = boost(audio.samples);
               total = s.length;
               startAt = Date.now();
               for (let i = 0; i < s.length; i += 8192) {
@@ -510,10 +513,12 @@ jobs:
           JARVIS_EOF
           mkdir -p "$(dirname 'src/ai/tts.ts')"
           cat > 'src/ai/tts.ts' <<'JARVIS_EOF'
+          import { NativeModules } from 'react-native';
           import Tts from 'react-native-tts';
           import { cloneReady, loadClone, cloneSpeak, cloneStop } from './clone';
           import { loadPiper, piperReady, piperSpeak, piperStop, piperError } from './piper';
 
+          const routeSpeaker = () => { try { NativeModules.JarvisClone?.routeToSpeaker?.(); } catch {} };
           const msg = (e: any) => String(e?.message ?? e);
           const clean = (t: string) => t.replace(/[*_#`>~|]/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -534,8 +539,8 @@ jobs:
                 .sort((a, b) => (b.quality || 0) - (a.quality || 0))[0];
               if (best?.id) await Tts.setDefaultVoice(best.id);
             } catch {}
-            try { await Tts.setDefaultPitch(0.8); } catch {}   // slightly deeper
-            try { await Tts.setDefaultRate(0.5, true); } catch {}
+            try { await Tts.setDefaultPitch(0.5); } catch {}   // lowest pitch = deepest, most male-sounding (iOS has no male Turkish voice)
+            try { await Tts.setDefaultRate(0.46, true); } catch {}
           }
           const initIos = () => (iosInit ??= doInitIos());
 
@@ -577,6 +582,7 @@ jobs:
             const my = ++run;
             const done = () => { if (my === run) onDone?.(); };
             if (!t) { done(); return; }
+            routeSpeaker();
 
             let note = '';
             if (cloneReady()) {
@@ -588,8 +594,8 @@ jobs:
               try {
                 await piperSpeak(t, done, () => {
                   if (my !== run) return;
-                  onInfo?.('Piper ses \u00FCretmedi, iOS sesi kullan\u0131l\u0131yor');
-                  speakIos(t, done).catch(() => done());
+                  done();
+                  onInfo?.('Piper ses \u00FCretmedi (kad\u0131n iOS sesi kapal\u0131): ' + piperError());
                 });
                 return;
               } catch (e: any) { note = 'Piper ses hatas\u0131: ' + msg(e); }
@@ -598,9 +604,8 @@ jobs:
             }
 
             if (my !== run) return;
-            onInfo?.(note + ' - iOS sesi kullan\u0131l\u0131yor');
-            try { await speakIos(t, done); }
-            catch (e: any) { onInfo?.('iOS ses hatas\u0131: ' + msg(e)); done(); }
+            done();
+            onInfo?.(note + ' (kad\u0131n iOS sesi kapal\u0131)');
           }
 
           export const stopSpeaking = () => {
@@ -1403,6 +1408,15 @@ jobs:
           import MossTTSNano
           import AudioCommon
           
+          /// playAndRecord + speaker: mic (push-to-talk) and voice share ONE session, so playback
+          /// never drops to the quiet earpiece and the next recording still works.
+          func jarvisConfigureSpeakerSession() {
+              let s = AVAudioSession.sharedInstance()
+              try? s.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP])
+              try? s.setActive(true)
+              try? s.overrideOutputAudioPort(.speaker)
+          }
+
           private actor CloneEngine {
               private var model: MossTTSNanoModel?
               private var reference: MossTTSNanoReference?
@@ -1491,23 +1505,22 @@ jobs:
                           let url = try await engine.render(text)
                           defer { try? FileManager.default.removeItem(at: url) }
                           guard token == generation else { resolve(false); return }
-                          let session = AVAudioSession.sharedInstance()
-                          try session.setCategory(.playback, mode: .spokenAudio)
-                          try session.setActive(true)
+                          jarvisConfigureSpeakerSession()
                           let audio = try AVAudioPlayer(contentsOf: url)
+                          audio.volume = 1.0
                           player = audio
                           guard audio.play() else { throw NSError(domain: "JarvisClone", code: 4) }
                           while audio.isPlaying && token == generation { try await Task.sleep(nanoseconds: 80_000_000) }
                           audio.stop(); player = nil
-                          try? session.setActive(false, options: .notifyOthersOnDeactivation)
                           resolve(token == generation)
                       } catch {
                           player?.stop(); player = nil
-                          try? AVAudioSession.sharedInstance().setActive(false)
                           reject("CLONE_SPEAK", error.localizedDescription, error)
                       }
                   }
               }
+              @objc(routeToSpeaker)
+              func routeToSpeaker() { DispatchQueue.main.async { jarvisConfigureSpeakerSession() } }
               @objc(stop)
               func stop() { Task { @MainActor in generation += 1; player?.stop() } }
           }
@@ -1519,6 +1532,7 @@ jobs:
           RCT_EXTERN_METHOD(setReference:(NSString *)uri resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
           RCT_EXTERN_METHOD(speak:(NSString *)text resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
           RCT_EXTERN_METHOD(stop)
+          RCT_EXTERN_METHOD(routeToSpeaker)
           @end
           JARVIS_CLONE_EOF
           cat > 'ios/install_clone.rb' <<'JARVIS_CLONE_EOF'
