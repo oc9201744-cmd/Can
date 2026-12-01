@@ -1606,6 +1606,9 @@ jobs:
           git -C speech-swift fetch --depth 1 origin 8effd8f8cbcb6aa1b9355cc6120c2290f05eafd7
           git -C speech-swift checkout --detach FETCH_HEAD
           test "$(git -C speech-swift rev-parse HEAD)" = "8effd8f8cbcb6aa1b9355cc6120c2290f05eafd7"
+          # Xcode 16.4 (iOS 18.5 SDK) has no .allowBluetoothHFP (iOS 26 SDK name); use the older equivalent.
+          find speech-swift/Sources -name '*.swift' -exec perl -pi -e 's/\.allowBluetoothHFP\b/.allowBluetooth/g' {} +
+          ! grep -rn "allowBluetoothHFP" speech-swift/Sources
           cat > speech-swift/Package.swift <<'JARVIS_SPM_EOF'
           // swift-tools-version: 5.10
           import PackageDescription
