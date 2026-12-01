@@ -564,7 +564,7 @@ jobs:
           /** Prepares both voices in the background. Piper is the Jarvis voice; the iOS voice is the safety net. */
           export async function initVoice(onStatus: (s: string) => void): Promise<boolean> {
             initIos().catch(() => {});
-            if (await loadClone()) { onStatus('Hazır. JARVIS klon sesi aktif.'); return true; }
+            if (await loadClone()) { onStatus('Haz\u0131r. JARVIS klon sesi aktif.'); return true; }
             const ok = await loadPiper(onStatus);
             onStatus(ok ? 'Haz\u0131r. Piper sesi aktif.' : 'Piper a\u00E7\u0131lamad\u0131, iOS sesi kullan\u0131lacak: ' + piperError());
             return ok;
@@ -581,7 +581,7 @@ jobs:
             let note = '';
             if (cloneReady()) {
               try { const played = await cloneSpeak(t); if (played || my !== run) { done(); return; } }
-              catch (e) { onInfo?.('Klon ses hatası: ' + msg(e)); }
+              catch (e) { onInfo?.('Klon ses hatas\u0131: ' + msg(e)); }
               if (my !== run) return;
             }
             if (piperReady()) {
@@ -1065,12 +1065,12 @@ jobs:
             const selectVoice = useCallback(async () => {
               if (listeningRef.current || stateRef.current === 'thinking' || stateRef.current === 'speaking') return;
               stopSpeaking();
-              setStatus('WAV veya MP3 ses referansı seçin. İlk model indirmesi internet gerektirir.');
+              setStatus('WAV veya MP3 ses referans\u0131 se\u00E7in. \u0130lk model indirmesi internet gerektirir.');
               setState('thinking');
               try {
                 if (await chooseClone()) {
                   setVoiceTag('CLONE');
-                  setStatus('JARVIS klon sesi hazır.');
+                  setStatus('JARVIS klon sesi haz\u0131r.');
                 } else { setStatus(T.ready); }
               } catch (e: any) { setStatus('Klon ses: ' + (e?.message ?? e)); }
               finally { setState('idle'); }
@@ -1114,7 +1114,7 @@ jobs:
                   <View style={s.telemetry}>
                     <Text style={[s.tele, { color: accent }]}>{T.online}</Text>
                     <Text style={[s.tele, { flex: 1, textAlign: 'center' }]} numberOfLines={1}>{info}</Text>
-                    <Pressable onPress={testVoice} onLongPress={selectVoice} accessibilityLabel="Ses testi; ses referansı seçmek için uzun basın" hitSlop={8}>
+                    <Pressable onPress={testVoice} onLongPress={selectVoice} accessibilityLabel="Ses testi; ses referans\u0131 se\u00E7mek i\u00E7in uzun bas\u0131n" hitSlop={8}>
                       <Text style={[s.tele, { color: accent }]}>{'SES ' + voiceTag}</Text>
                     </Pressable>
                   </View>
@@ -1354,9 +1354,10 @@ jobs:
           export default React.memo(Orb);
           JARVIS_EOF
 
-      - name: Add private on-device voice cloning
+      - name: Add voice clone stub (works only with a native module; Piper is used on iOS 17)
         working-directory: Jarvis
         run: |
+          mkdir -p src/ai
           cat > 'src/ai/clone.ts' <<'JARVIS_CLONE_EOF'
           import { NativeModules } from 'react-native';
           import { pick, types } from '@react-native-documents/picker';
@@ -1396,159 +1397,6 @@ jobs:
           }
           export function cloneStop() { epoch++; native?.stop(); }
           JARVIS_CLONE_EOF
-          cat > 'ios/Jarvis/JarvisClone.swift' <<'JARVIS_CLONE_EOF'
-          import Foundation
-          import AVFoundation
-          import React
-          import MossTTSNano
-          import AudioCommon
-          
-          private actor CloneEngine {
-              private var model: MossTTSNanoModel?
-              private var reference: MossTTSNanoReference?
-              private var saved: URL {
-                  FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("JarvisVoiceReference.wav")
-              }
-              private func getModel() async throws -> MossTTSNanoModel {
-                  if let model { return model }
-                  let loaded = try await MossTTSNanoModel.fromPretrained()
-                  model = loaded
-                  return loaded
-              }
-              func prepare() async throws -> Bool {
-                  if reference != nil { return true }
-                  guard FileManager.default.fileExists(atPath: saved.path) else { return false }
-                  let loaded = try await getModel()
-                  reference = try await loaded.encodeReference(url: saved)
-                  return true
-              }
-              func setReference(_ uri: String) async throws {
-                  guard let source = URL(string: uri), source.isFileURL else {
-                      throw NSError(domain: "JarvisClone", code: 1, userInfo: [NSLocalizedDescriptionKey: "Dosyalar uygulamasından bir WAV veya MP3 seçin."])
-                  }
-                  let scoped = source.startAccessingSecurityScopedResource()
-                  defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-                  let input = try AVAudioFile(forReading: source)
-                  let format = input.processingFormat
-                  let count = AVAudioFrameCount(min(input.length, AVAudioFramePosition(format.sampleRate * 8)))
-                  guard count > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count) else {
-                      throw NSError(domain: "JarvisClone", code: 2, userInfo: [NSLocalizedDescriptionKey: "Ses dosyası boş veya desteklenmiyor."])
-                  }
-                  try input.read(into: buffer, frameCount: count)
-                  let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
-                  defer { try? FileManager.default.removeItem(at: tmp) }
-                  do {
-                      let output = try AVAudioFile(forWriting: tmp, settings: format.settings, commonFormat: format.commonFormat, interleaved: format.isInterleaved)
-                      try output.write(from: buffer)
-                  }
-                  let loaded = try await getModel()
-                  let encoded = try await loaded.encodeReference(url: tmp)
-                  try FileManager.default.createDirectory(at: saved.deletingLastPathComponent(), withIntermediateDirectories: true)
-                  try Data(contentsOf: tmp).write(to: saved, options: .atomic)
-                  reference = encoded
-              }
-              func render(_ text: String) async throws -> URL {
-                  guard try await prepare(), let model, let reference else { throw NSError(domain: "JarvisClone", code: 3) }
-                  let result = try await model.synthesize(text: text, reference: reference, options: MossTTSNanoOptions(maxFrames: 200, seed: 1))
-                  let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
-                  try WAVWriter.writeStereo(left: result.left, right: result.right, sampleRate: 48000, to: url)
-                  return url
-              }
-          }
-          
-          @objc(JarvisClone)
-          final class JarvisClone: NSObject {
-              private let engine = CloneEngine()
-              private var player: AVAudioPlayer?
-              private var generation = 0
-              private var busy = false
-              @objc static func requiresMainQueueSetup() -> Bool { true }
-              @objc(prepare:rejecter:)
-              func prepare(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-                  Task { @MainActor in
-                      guard !busy else { reject("BUSY", "Ses motoru meşgul", nil); return }
-                      busy = true; defer { busy = false }
-                      do { resolve(try await engine.prepare()) }
-                      catch { reject("CLONE_INIT", error.localizedDescription, error) }
-                  }
-              }
-              @objc(setReference:resolver:rejecter:)
-              func setReference(_ uri: String, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-                  Task { @MainActor in
-                      guard !busy else { reject("BUSY", "Ses motoru meşgul", nil); return }
-                      busy = true; defer { busy = false }
-                      do { try await engine.setReference(uri); resolve(true) }
-                      catch { reject("CLONE_REFERENCE", error.localizedDescription, error) }
-                  }
-              }
-              @objc(speak:resolver:rejecter:)
-              func speak(_ text: String, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-                  Task { @MainActor in
-                      guard !busy else { reject("BUSY", "Ses motoru meşgul", nil); return }
-                      busy = true; generation += 1; let token = generation
-                      defer { busy = false }
-                      do {
-                          let url = try await engine.render(text)
-                          defer { try? FileManager.default.removeItem(at: url) }
-                          guard token == generation else { resolve(false); return }
-                          let session = AVAudioSession.sharedInstance()
-                          try session.setCategory(.playback, mode: .spokenAudio)
-                          try session.setActive(true)
-                          let audio = try AVAudioPlayer(contentsOf: url)
-                          player = audio
-                          guard audio.play() else { throw NSError(domain: "JarvisClone", code: 4) }
-                          while audio.isPlaying && token == generation { try await Task.sleep(nanoseconds: 80_000_000) }
-                          audio.stop(); player = nil
-                          try? session.setActive(false, options: .notifyOthersOnDeactivation)
-                          resolve(token == generation)
-                      } catch {
-                          player?.stop(); player = nil
-                          try? AVAudioSession.sharedInstance().setActive(false)
-                          reject("CLONE_SPEAK", error.localizedDescription, error)
-                      }
-                  }
-              }
-              @objc(stop)
-              func stop() { Task { @MainActor in generation += 1; player?.stop() } }
-          }
-          JARVIS_CLONE_EOF
-          cat > 'ios/Jarvis/JarvisCloneBridge.m' <<'JARVIS_CLONE_EOF'
-          #import <React/RCTBridgeModule.h>
-          @interface RCT_EXTERN_MODULE(JarvisClone, NSObject)
-          RCT_EXTERN_METHOD(prepare:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
-          RCT_EXTERN_METHOD(setReference:(NSString *)uri resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
-          RCT_EXTERN_METHOD(speak:(NSString *)text resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
-          RCT_EXTERN_METHOD(stop)
-          @end
-          JARVIS_CLONE_EOF
-          cat > 'ios/install_clone.rb' <<'JARVIS_CLONE_EOF'
-          require 'xcodeproj'
-          project = Xcodeproj::Project.open('Jarvis.xcodeproj')
-          target = project.targets.find { |t| t.name == 'Jarvis' } or abort 'Jarvis target missing'
-          group = project.main_group.find_subpath('Jarvis', true)
-          %w[JarvisClone.swift JarvisCloneBridge.m].each do |name|
-            f = group.new_file(name)
-            target.add_file_references([f])
-          end
-          pkg = project.new(Xcodeproj::Project::Object::XCRemoteSwiftPackageReference)
-          pkg.repositoryURL = 'https://github.com/soniqo/speech-swift.git'
-          pkg.requirement = {'kind' => 'revision', 'revision' => '8effd8f8cbcb6aa1b9355cc6120c2290f05eafd7'}
-          project.root_object.package_references << pkg
-          %w[MossTTSNano AudioCommon].each do |name|
-            dep = project.new(Xcodeproj::Project::Object::XCSwiftPackageProductDependency)
-            dep.package = pkg; dep.product_name = name
-            target.package_product_dependencies << dep
-            file = project.new(Xcodeproj::Project::Object::PBXBuildFile)
-            file.product_ref = dep
-            target.frameworks_build_phase.files << file
-          end
-          (target.build_configurations + project.build_configurations).each do |cfg|
-            cfg.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '18.0'
-            cfg.build_settings['SWIFT_VERSION'] = '5.0'
-          end
-          project.save
-          JARVIS_CLONE_EOF
-          python3 -c "from pathlib import Path; p=Path('ios/Podfile'); s=p.read_text(); p.write_text(s.replace('platform :ios, min_ios_version_supported', \"platform :ios, '18.0'\"))"
 
       - name: Patch Info.plist
         working-directory: Jarvis/ios/Jarvis
@@ -1575,12 +1423,7 @@ jobs:
             sleep 45
           done
           test "$ok" = 1
-
-      - name: Link MOSS Core ML voice engine
-        working-directory: Jarvis/ios
-        run: |
-          ruby install_clone.rb
-          xcodebuild -resolvePackageDependencies -workspace Jarvis.xcworkspace -scheme Jarvis
+          grep -n "platform :ios" Podfile
 
       - name: Build (unsigned)
         working-directory: Jarvis/ios
@@ -1598,6 +1441,7 @@ jobs:
           APP=build/Build/Products/Release-iphoneos/Jarvis.app
           du -sh "$APP"
           ls -la "$APP" | head -40
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist" || true
           test -f "$APP/Jarvis" || { echo "HATA: uygulama binary dosyasi yok"; exit 1; }
           test -f "$APP/main.jsbundle" || { echo "HATA: main.jsbundle yok (JS paketlenmemis)"; exit 1; }
 
