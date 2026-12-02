@@ -274,7 +274,7 @@ jobs:
                       config.preferences.isElementFullscreenEnabled = true
                   }
 
-                  // Viewport + overflow zorlaması (telefonlarda kayma / taşma engeli)
+                  // Viewport + overflow + input görünürlük zorlaması
                   let js = """
                   (function(){
                     var m = document.querySelector('meta[name=viewport]');
@@ -286,6 +286,23 @@ jobs:
                     document.body.style.overflowX = 'hidden';
                     document.documentElement.style.width = '100%';
                     document.body.style.width = '100%';
+
+                    // Yazı yazınca görünmeme sorununu engelle
+                    var style = document.createElement('style');
+                    style.textContent = `
+                      input, textarea {
+                        color: #e8f6ff !important;
+                        -webkit-text-fill-color: #e8f6ff !important;
+                        caret-color: #4de1ff !important;
+                        opacity: 1 !important;
+                      }
+                      input::placeholder, textarea::placeholder {
+                        color: #8aa4b5 !important;
+                        -webkit-text-fill-color: #8aa4b5 !important;
+                        opacity: 0.8 !important;
+                      }
+                    `;
+                    document.head.appendChild(style);
                   })();
                   """
                   let script = WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
@@ -298,7 +315,6 @@ jobs:
                   web.backgroundColor = .black
                   web.scrollView.backgroundColor = .black
 
-                  // Safe-area’yı web’e bırak (env() doğru çalışsın)
                   web.scrollView.contentInsetAdjustmentBehavior = .never
                   web.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
                   web.scrollView.contentInset = .zero
@@ -635,6 +651,123 @@ jobs:
           npm --prefix server ci
           npm --prefix server install --no-save esbuild@0.25
           node ios/node/build.mjs
+
+          # ============================================================
+          # MOBİL DÜZELTMELERİ (Core ortalama + alt kutucuklar + yazı görünürlüğü)
+          # ============================================================
+          CSS=$(find web/dist -name "*.css" | head -1)
+          if [ -n "$CSS" ]; then
+            echo ">>> CSS patch uygulanıyor: $CSS"
+
+            cat >> "$CSS" << 'EOF'
+
+/* ============================================================
+   iOS BUILD FORCE FIXES (Core + Bottom + Input)
+   ============================================================ */
+@media (max-aspect-ratio: 1/1) {
+  /* Stage tek sütun + ortala */
+  .stage {
+    grid-template-columns: 1fr !important;
+    grid-template-areas: "focus" "caption" !important;
+    padding-left: 12px !important;
+    padding-right: 12px !important;
+  }
+
+  .focus {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+  }
+
+  .core-wrap {
+    width: 100% !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    margin: 0 auto !important;
+  }
+
+  /* Core daha büyük ve kesin ortalı */
+  .core-canvas {
+    width: min(88vw, 44dvh) !important;
+    height: min(88vw, 44dvh) !important;
+    max-width: 100% !important;
+    margin: 0 auto !important;
+    display: block !important;
+  }
+
+  .dash-col, .left, .right {
+    display: none !important;
+  }
+
+  /* Caption / alt kutucuklar dengeli */
+  .caption {
+    min-height: 70px !important;
+    padding: 0 8px !important;
+  }
+
+  .cta, .chips {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    justify-content: center !important;
+    align-items: center !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+
+  .chips button {
+    flex: 0 1 auto !important;
+    max-width: 48% !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    font-size: 13.5px !important;
+    padding: 10px 14px !important;
+  }
+
+  /* Dock dengeli */
+  .dock {
+    padding: 8px 14px max(14px, env(safe-area-inset-bottom)) !important;
+    gap: 8px !important;
+  }
+
+  .ask {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+  }
+
+  .ask input {
+    height: 46px !important;
+    font-size: 16px !important;
+    color: #e8f6ff !important;
+    -webkit-text-fill-color: #e8f6ff !important;
+    caret-color: #4de1ff !important;
+    opacity: 1 !important;
+  }
+
+  .ask input::placeholder {
+    color: #8aa4b5 !important;
+    -webkit-text-fill-color: #8aa4b5 !important;
+    opacity: 0.85 !important;
+  }
+}
+
+/* Tüm cihazlarda input yazısı kesin görünsün */
+input, textarea {
+  color: #e8f6ff !important;
+  -webkit-text-fill-color: #e8f6ff !important;
+  caret-color: #4de1ff !important;
+}
+input::placeholder, textarea::placeholder {
+  color: #8aa4b5 !important;
+  -webkit-text-fill-color: #8aa4b5 !important;
+}
+EOF
+            echo ">>> CSS patch tamamlandı"
+          else
+            echo ">>> CSS dosyası bulunamadı, patch atlandı"
+          fi
 
       - uses: actions/setup-node@v4
         with:
