@@ -19,7 +19,8 @@ jobs:
         run: |
           npm install
           npm install llama.rn whisper.rn @dr.pogodin/react-native-fs react-native-sherpa-onnx react-native-tts @notifee/react-native \
-            @op-engineering/op-sqlite react-native-device-info @fugood/react-native-audio-pcm-stream
+            @op-engineering/op-sqlite react-native-device-info @fugood/react-native-audio-pcm-stream \
+            react-native-contacts react-native-svg
 
       - name: Write Jarvis sources
         working-directory: Jarvis
@@ -151,6 +152,109 @@ jobs:
             return { ramGb: gb, llm: big ? LLM_LARGE : LLM_SMALL, stt: big ? STT_SMALL : STT_BASE };
           }
           JARVIS_EOF
+          mkdir -p "$(dirname 'src/ai/piper.ts')"
+          cat > 'src/ai/piper.ts' <<'JARVIS_EOF'
+          import { ensureModel } from './download';
+
+          // Piper Türkçe ses (fahrettin), sherpa-onnx formatında
+          const URL = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-tr_TR-fahrettin-medium.tar.bz2';
+          const NAME = 'vits-piper-tr_TR-fahrettin-medium';
+
+          let tts: any = null;
+          let sampleRate = 22050;
+          let lastErr = '';
+          let runId = 0;
+
+          export const piperReady = () => !!tts;
+          export const piperError = () => lastErr;
+          export const piperRate = () => sampleRate;
+          const msg = (e: any) => String(e?.message ?? e);
+
+          /** Modeli indirir, açar ve motoru başlatır. Her hatada false döner (uygulama çökmez). */
+          export async function loadPiper(onStatus?: (s: string) => void): Promise<boolean> {
+            if (tts) return true;
+            try {
+              const RNFS: any = require('@dr.pogodin/react-native-fs');
+              const { createStreamingTTS } = require('react-native-sherpa-onnx/tts');
+              const { listBundledArchives, extractArchive } = require('react-native-sherpa-onnx/extraction');
+              const base = RNFS.DocumentDirectoryPath;
+              const modelsDir = `${base}/models`;
+              const modelDir = `${modelsDir}/${NAME}`;
+              if (!(await RNFS.exists(`${modelDir}/tokens.txt`))) {
+                const archive = await ensureModel(URL, `${NAME}.tar.bz2`, (_p, m) => onStatus?.(`Piper ses modeli indiriliyor: ${m} MB`));
+                onStatus?.('Piper ses modeli açılıyor…');
+                await RNFS.mkdir(modelsDir);
+                const list = await listBundledArchives(base);
+                const a = list.find((x: any) => x.archivePath === archive) ?? list.find((x: any) => String(x.modelId).includes('fahrettin'));
+                if (!a) throw new Error('arsiv bulunamadi');
+                const r = await extractArchive(a, modelsDir, { force: true, showNotificationsEnabled: false });
+                if (!r?.success) throw new Error(r?.reason ?? 'arsiv acilamadi');
+                try { await RNFS.unlink(archive); } catch {}
+              }
+              onStatus?.('Piper ses motoru başlatılıyor…');
+              // PCM oynatıcı yalnızca createStreamingTTS motorunda var (createTTS'te yok)
+                tts = await createStreamingTTS({ modelPath: { type: 'file', path: modelDir }, modelType: 'vits', numThreads: 2 });
+              sampleRate = (await tts.getSampleRate()) || 22050;
+              lastErr = '';
+              return true;
+            } catch (e: any) {
+              lastErr = msg(e);
+              tts = null;
+              return false;
+            }
+          }
+
+          const clean = (t: string) => t.replace(/[*_#`>~|]/g, ' ').replace(/\s+/g, ' ').trim();
+
+          export async function piperStop() {
+            runId++;
+            try { await tts?.cancelSpeechStream(); } catch {}
+            try { await tts?.stopPcmPlayer(); } catch {}
+          }
+
+          /** Başarısızsa hatayı fırlatır (çağıran iOS sesine geçer ve hatayı gösterir). */
+          export async function piperSpeak(text: string, onDone?: () => void) {
+            const engine = tts;
+            if (!engine) throw new Error('Piper hazir degil');
+            await piperStop();
+            const id = ++runId;
+            const sentence = clean(text);
+            if (!sentence) { onDone?.(); return; }
+            let total = 0;
+            let startAt = 0;
+            let finished = false;
+
+            try { await engine.startPcmPlayer(sampleRate, 1); }
+            catch (e) { throw new Error('oynatici baslamadi: ' + msg(e)); }
+
+            const finish = async () => {
+              if (finished || id !== runId) return;
+              finished = true;
+              // Oynatıcının tamponundaki sesin bitmesini bekle, sonra kapat
+              const wait = startAt ? Math.max(0, (total / sampleRate) * 1000 - (Date.now() - startAt)) + 400 : 0;
+              await new Promise(r => setTimeout(r, wait));
+              if (id !== runId) return;
+              try { await engine.stopPcmPlayer(); } catch {}
+              onDone?.();
+            };
+
+            try {
+              await engine.generateSpeechStream(sentence, { sid: 0, speed: 1.0 }, {
+                onChunk: (c: any) => {
+                  if (id !== runId || !c?.samples?.length) return;
+                  if (!startAt) startAt = Date.now();
+                  total += c.samples.length;
+                  Promise.resolve(engine.writePcmChunk(c.samples)).catch(() => {});
+                },
+                onEnd: () => { finish(); },
+                onError: (e: any) => { console.warn('Piper akis hatasi:', msg(e)); finish(); },
+              });
+            } catch (e) {
+              try { await engine.stopPcmPlayer(); } catch {}
+              throw new Error('akis: ' + msg(e));
+            }
+          }
+          JARVIS_EOF
           mkdir -p "$(dirname 'src/ai/stt.ts')"
           cat > 'src/ai/stt.ts' <<'JARVIS_EOF'
           import { initWhisper, WhisperContext } from 'whisper.rn';
@@ -263,122 +367,6 @@ jobs:
             }
           }
           JARVIS_EOF
-          mkdir -p "$(dirname 'src/ai/piper.ts')"
-          cat > 'src/ai/piper.ts' <<'JARVIS_EOF'
-          import { ensureModel } from './download';
-
-          // Piper Türkçe ses (fahrettin), sherpa-onnx formatında
-          const URL = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-tr_TR-fahrettin-medium.tar.bz2';
-          const NAME = 'vits-piper-tr_TR-fahrettin-medium';
-
-          let tts: any = null;
-          let sampleRate = 22050;
-          let lastErr = '';
-          let runId = 0;
-
-          export const piperReady = () => !!tts;
-          export const piperError = () => lastErr;
-          export const piperRate = () => sampleRate;
-          const msg = (e: any) => String(e?.message ?? e);
-
-          /** Modeli indirir, açar ve motoru başlatır. Her hatada false döner (uygulama çökmez). */
-          export async function loadPiper(onStatus?: (s: string) => void): Promise<boolean> {
-            if (tts) return true;
-            try {
-              const RNFS: any = require('@dr.pogodin/react-native-fs');
-              const { createTTS } = require('react-native-sherpa-onnx/tts');
-              const { listBundledArchives, extractArchive } = require('react-native-sherpa-onnx/extraction');
-              const base = RNFS.DocumentDirectoryPath;
-              const modelsDir = `${base}/models`;
-              const modelDir = `${modelsDir}/${NAME}`;
-              if (!(await RNFS.exists(`${modelDir}/tokens.txt`))) {
-                const archive = await ensureModel(URL, `${NAME}.tar.bz2`, (_p, m) => onStatus?.(`Piper ses modeli indiriliyor: ${m} MB`));
-                onStatus?.('Piper ses modeli açılıyor…');
-                await RNFS.mkdir(modelsDir);
-                const list = await listBundledArchives(base);
-                const a = list.find((x: any) => x.archivePath === archive) ?? list.find((x: any) => String(x.modelId).includes('fahrettin'));
-                if (!a) throw new Error('arsiv bulunamadi');
-                const r = await extractArchive(a, modelsDir, { force: true, showNotificationsEnabled: false });
-                if (!r?.success) throw new Error(r?.reason ?? 'arsiv acilamadi');
-                try { await RNFS.unlink(archive); } catch {}
-              }
-              onStatus?.('Piper ses motoru başlatılıyor…');
-              tts = await createTTS({ modelPath: { type: 'file', path: modelDir }, modelType: 'vits', numThreads: 2 });
-              sampleRate = (await tts.getSampleRate()) || 22050;
-              lastErr = '';
-              return true;
-            } catch (e: any) {
-              lastErr = msg(e);
-              tts = null;
-              return false;
-            }
-          }
-
-          const clean = (t: string) => t.replace(/[*_#`>~|]/g, ' ').replace(/\s+/g, ' ').trim();
-
-          export async function piperStop() {
-            runId++;
-            try { await tts?.cancelSpeechStream(); } catch {}
-            try { await tts?.stopPcmPlayer(); } catch {}
-          }
-
-          /** Başarısızsa hatayı fırlatır (çağıran iOS sesine geçer ve hatayı gösterir). */
-          export async function piperSpeak(text: string, onDone?: () => void) {
-            const engine = tts;
-            if (!engine) throw new Error('Piper hazir degil');
-            await piperStop();
-            const id = ++runId;
-            const sentence = clean(text);
-            let total = 0;
-            let startAt = 0;
-
-            try { await engine.startPcmPlayer(sampleRate, 1); }
-            catch (e) { throw new Error('oynatici baslamadi: ' + msg(e)); }
-
-            const finish = async () => {
-              if (id !== runId) return;
-              // Oynatıcının tamponundaki sesin bitmesini bekle, sonra kapat
-              const wait = startAt ? Math.max(0, (total / sampleRate) * 1000 - (Date.now() - startAt)) + 400 : 0;
-              await new Promise(r => setTimeout(r, wait));
-              if (id !== runId) return;
-              try { await engine.stopPcmPlayer(); } catch {}
-              onDone?.();
-            };
-
-            let streamErr = '';
-            try {
-              await engine.generateSpeechStream(sentence, { sid: 0, speed: 1.0 }, {
-                onChunk: (c: any) => {
-                  if (id !== runId || !c?.samples?.length) return;
-                  if (!startAt) startAt = Date.now();
-                  total += c.samples.length;
-                  engine.writePcmChunk(c.samples);
-                },
-                onEnd: () => { finish(); },
-                onError: (e: any) => { streamErr = msg(e); finish(); },
-              });
-              return;
-            } catch (e) {
-              streamErr = msg(e);
-            }
-
-            // Yedek yol: tüm sesi önce üret, sonra parça parça çal
-            try {
-              const audio = await engine.generateSpeech(sentence, { sid: 0, speed: 1.0 });
-              const s: number[] = audio.samples;
-              total = s.length;
-              startAt = Date.now();
-              for (let i = 0; i < s.length; i += 8192) {
-                if (id !== runId) return;
-                await engine.writePcmChunk(s.slice(i, i + 8192));
-              }
-              finish();
-            } catch (e2) {
-              try { await engine.stopPcmPlayer(); } catch {}
-              throw new Error('akis: ' + streamErr + ' | tam: ' + msg(e2));
-            }
-          }
-          JARVIS_EOF
           mkdir -p "$(dirname 'src/ai/tts.ts')"
           cat > 'src/ai/tts.ts' <<'JARVIS_EOF'
           import Tts from 'react-native-tts';
@@ -404,11 +392,12 @@ jobs:
           }
 
           /** Piper sesini arka planda hazırlar. Başarısızsa iOS sesi yedek olarak kalır. */
-          export async function initVoice(onStatus: (s: string) => void) {
+          export async function initVoice(onStatus: (s: string) => void): Promise<boolean> {
             const ok = await loadPiper(onStatus);
             onStatus(ok
               ? `Hazır. Piper (fahrettin) yüklendi, ${piperRate()} Hz.`
               : 'Piper açılamadı, iOS sesi kullanılacak: ' + piperError());
+            return ok;
           }
 
           export async function speak(text: string, onDone?: () => void, onInfo?: (s: string) => void) {
@@ -460,7 +449,8 @@ jobs:
           };
           export const SYSTEM_PROMPT =
             'Sen JARVIS adında, kullanıcının telefonunda çalışan kişisel bir yapay zekâ asistansın. ' +
-            'Her zaman yalnızca Türkçe yaz; Çince, İngilizce veya başka bir dilde karakter kullanma. Yanıtların kısa (en fazla 3 cümle), samimi ve net olsun. Bilmediğin şeyi uydurma.';
+            'Her zaman yalnızca Türkçe yaz; Çince, İngilizce veya başka bir dilde karakter kullanma. Yanıtların kısa (en fazla 3 cümle), samimi ve net olsun. Bilmediğin şeyi uydurma. ' +
+            'Telefon etme, mesaj gönderme, alarm kurma gibi eylemleri sen yapamazsın; bunlar ayrı komutlarla yapılır. Eylem yapıyormuş gibi davranma. Kullanıcı isterse şu örnekleri öner: "Ahmet\'i ara", "Ahmet\'e WhatsApp\'tan akşam geliyorum yaz", "10 dakika sonra su içmemi hatırlat".';
           JARVIS_EOF
           mkdir -p "$(dirname 'src/memory/db.ts')"
           cat > 'src/memory/db.ts' <<'JARVIS_EOF'
@@ -508,16 +498,88 @@ jobs:
             return rowsOf(await db.execute('SELECT text FROM notes ORDER BY id DESC LIMIT ?', [limit])).map(r => r.text as string);
           }
           JARVIS_EOF
+          mkdir -p "$(dirname 'src/tools/contacts.ts')"
+          cat > 'src/tools/contacts.ts' <<'JARVIS_EOF'
+          import { wordsOf } from './text';
+
+          export type ContactRow = { name: string; words: string[]; numbers: { label: string; number: string }[] };
+
+          let cache: ContactRow[] | null = null;
+          let cacheAt = 0;
+
+          const mod = (): any => { const m = require('react-native-contacts'); return m.default ?? m; };
+
+          /** Rehberi okur. İzin verilmediyse null döner. */
+          export async function getContacts(): Promise<ContactRow[] | null> {
+            if (cache && Date.now() - cacheAt < 60_000) return cache;
+            const Contacts = mod();
+            let p = await Contacts.checkPermission();
+            if (p !== 'authorized') p = await Contacts.requestPermission();
+            if (p !== 'authorized') return null;
+            const all: any[] = await Contacts.getAllWithoutPhotos();
+            cache = all
+              .map(c => {
+                const name = [c.givenName, c.middleName, c.familyName].filter(Boolean).join(' ') || c.company || '';
+                return {
+                  name,
+                  words: wordsOf(name).filter(w => w.length >= 2),
+                  numbers: (c.phoneNumbers ?? []).map((n: any) => ({ label: String(n.label ?? ''), number: String(n.number ?? '') })),
+                } as ContactRow;
+              })
+              .filter(c => c.words.length && c.numbers.length);
+            cacheAt = Date.now();
+            return cache;
+          }
+
+          const hit = (qw: string, cw: string) => qw === cw || (qw.startsWith(cw) && qw.length - cw.length <= 3);
+
+          function score(c: ContactRow, q: string[]) {
+            let m = 0;
+            for (const cw of c.words) if (q.some(qw => hit(qw, cw))) m++;
+            return m === 0 ? 0 : m - 0.1 * (c.words.length - m);
+          }
+
+          /** Sorguya en iyi uyan kişi(ler). Eşit puanlıysa birden fazla döner. */
+          export function pick(list: ContactRow[], q: string[]) {
+            let best = 0;
+            let tops: ContactRow[] = [];
+            for (const c of list) {
+              const s = score(c, q);
+              if (s > best + 1e-9) { best = s; tops = [c]; }
+              else if (s > 0 && Math.abs(s - best) < 1e-9) tops.push(c);
+            }
+            return { score: best, tops };
+          }
+
+          export function pickNumber(c: ContactRow): string {
+            const pref = c.numbers.find(n => /mobile|iphone|cep|main/i.test(n.label));
+            return (pref ?? c.numbers[0]).number;
+          }
+
+          /** 0532 123 45 67 / +90 532... -> 905321234567 (WhatsApp biçimi) */
+          export function toIntl(n: string): string {
+            const plus = n.trim().startsWith('+');
+            let d = n.replace(/\D/g, '');
+            if (plus) return d;
+            if (d.startsWith('00')) return d.slice(2);
+            if (d.startsWith('0')) return '90' + d.slice(1);
+            if (d.length === 10) return '90' + d;
+            return d;
+          }
+          JARVIS_EOF
           mkdir -p "$(dirname 'src/tools/index.ts')"
           cat > 'src/tools/index.ts' <<'JARVIS_EOF'
           import { Linking } from 'react-native';
           import notifee, { TriggerType, TimestampTrigger, AuthorizationStatus } from '@notifee/react-native';
           import { parseIntent } from './intent';
           import { addNote, listNotes, clearHistory } from '../memory/db';
+          import { getContacts, pick, pickNumber, toIntl, ContactRow } from './contacts';
+          import { trLower, wordsOf } from './text';
 
           export const events: { onClear: null | (() => void) } = { onClear: null };
 
           const fmt = (d: Date) => d.toLocaleString('tr-TR', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'long' });
+          const NO_CONTACTS = 'Rehber izni gerekiyor. Ayarlar > JARVIS > Kişiler bölümünden izin ver.';
 
           async function schedule(title: string, body: string, when: Date) {
             const s = await notifee.requestPermission();
@@ -530,39 +592,122 @@ jobs:
             return true;
           }
 
+          const ambiguous = (tops: ContactRow[]) =>
+            'Birden fazla eşleşme var: ' + tops.slice(0, 3).map(c => c.name).join(', ') + '. Tam adını söyler misin?';
+
+          async function callPerson(query: string): Promise<string> {
+            const digits = query.replace(/[^\d+]/g, '');
+            if (digits.replace(/\D/g, '').length >= 7) {
+              try { await Linking.openURL('tel:' + digits); return `${digits} aranıyor. iOS onay isterse "Ara"ya bas.`; }
+              catch { return 'Arama başlatılamadı.'; }
+            }
+            const list = await getContacts();
+            if (!list) return NO_CONTACTS;
+            const r = pick(list, wordsOf(query));
+            if (!r.tops.length) return `Rehberde "${query}" adlı kişiyi bulamadım.`;
+            if (r.tops.length > 1) return ambiguous(r.tops);
+            const c = r.tops[0];
+            try {
+              await Linking.openURL('tel:' + pickNumber(c).replace(/[^\d+]/g, ''));
+              return `${c.name} aranıyor. iOS onay isterse "Ara"ya bas.`;
+            } catch { return `${c.name} aranamadı.`; }
+          }
+
+          const DROP = new Set(['jarvis', 'lütfen', 'bana', 'diye', 'whatsapp', 'vatsap', 'watsap', 'sms']);
+          const TAIL = new Set(['yaz', 'gönder', 'at', 'ilet', 'söyle', 'yolla', 'atar', 'yazar', 'gönderir', 'yollar', 'mısın', 'misin', 'mısınız', 'musun']);
+          const baseOf = (o: string) => trLower(o).replace(/['’].*$/, '').replace(/[.,!?:;"“”]/g, '');
+
+          async function sendMessage(channel: 'whatsapp' | 'sms', raw: string): Promise<string> {
+            const list = await getContacts();
+            if (!list) return NO_CONTACTS;
+            const items = raw.trim().split(/\s+/).filter(o => {
+              const b = baseOf(o);
+              if (TAIL.has(b) && o.trim().endsWith(':')) return false; // "at: ..." / "yaz: ..."
+              return !DROP.has(b) && !/^mesaj(ı|ını|i)?$/.test(b);
+            });
+            while (items.length > 1 && TAIL.has(baseOf(items[items.length - 1]))) items.pop();
+            if (!items.length) return 'Kime göndereceğimi anlayamadım.';
+
+            // Baştaki 1-3 kelimeden hangisi en iyi kişi eşleşmesini veriyorsa isim odur, kalanı mesajdır.
+            let bestK = 0, bestS = 0;
+            let bestTops: ContactRow[] = [];
+            for (let k = 1; k <= Math.min(3, items.length); k++) {
+              const r = pick(list, wordsOf(items.slice(0, k).join(' ')));
+              if (r.score > bestS + 1e-9) { bestS = r.score; bestK = k; bestTops = r.tops; }
+            }
+            if (!bestK) return `Rehberde "${items[0].replace(/['’].*$/, '')}" adlı kişiyi bulamadım.`;
+            if (bestTops.length > 1) return ambiguous(bestTops);
+
+            const c = bestTops[0];
+            const rest = items.slice(bestK);
+            while (rest.length > 1 && TAIL.has(baseOf(rest[0]))) rest.shift(); // isimden hemen sonra gelen "at/yaz"
+            const msg = rest.join(' ').replace(/^[:\s]+/, '').trim();
+            const intl = toIntl(pickNumber(c));
+            const url = channel === 'whatsapp'
+              ? `whatsapp://send?phone=${intl}${msg ? '&text=' + encodeURIComponent(msg) : ''}`
+              : `sms:+${intl}${msg ? '&body=' + encodeURIComponent(msg) : ''}`;
+            const app = channel === 'whatsapp' ? 'WhatsApp' : 'Mesajlar';
+            try { await Linking.openURL(url); }
+            catch { return channel === 'whatsapp' ? 'WhatsApp açılamadı. Yüklü mü?' : 'Mesajlar açılamadı.'; }
+            return msg
+              ? `${c.name} için ${app} açılıyor, mesaj hazır: "${msg}". Göndermek için gönder tuşuna basman gerekiyor, iOS uygulamalara bunu otomatik yaptırmıyor.`
+              : `${c.name} ile ${app} sohbeti açılıyor.`;
+          }
+
           /** Komutsa yanıt metnini döner, değilse null (sohbete devam edilir). */
           export async function tryCommand(text: string): Promise<string | null> {
-            const it = parseIntent(text);
-            if (!it) return null;
-            switch (it.type) {
-              case 'alarm':
-                return (await schedule('⏰ Alarm', 'Alarm zamanı geldi', it.when))
-                  ? `Alarm ${fmt(it.when)} için kuruldu. (iOS kısıtı: bildirimle çalar.)`
-                  : 'Bildirim izni vermen gerekiyor. Ayarlar > JARVIS > Bildirimler.';
-              case 'reminder':
-                return (await schedule('🔔 Hatırlatıcı', it.text, it.when))
-                  ? `Tamam, ${fmt(it.when)} zamanında "${it.text}" diye hatırlatacağım.`
-                  : 'Bildirim izni vermen gerekiyor.';
-              case 'note':
-                await addNote(it.text);
-                return `Not alındı: "${it.text}"`;
-              case 'listNotes': {
-                const n = await listNotes();
-                return n.length ? 'Son notların: ' + n.map((x, i) => `${i + 1}) ${x}`).join(' ') : 'Henüz notun yok.';
+            let it = parseIntent(text);
+            if (!it) {
+              // "Ali'ye akşam görüşelim yaz": kanal söylenmemiş ama ilk kelime rehberde varsa WhatsApp mesajı say
+              const m = text.trim().match(/^((?:\S+\s+)?\S+?)['’](?:y?[ea]|n[ae])\s+.+\s+(?:yaz|gönder|at|ilet|söyle)[.!?]*$/i);
+              if (!m) return null;
+              try {
+                const list = await getContacts();
+                if (!list || pick(list, wordsOf(m[1])).score <= 0) return null;
+              } catch { return null; }
+              it = { type: 'message', channel: 'whatsapp', raw: text };
+            }
+            try {
+              switch (it.type) {
+                case 'alarm':
+                  return (await schedule('⏰ Alarm', 'Alarm zamanı geldi', it.when))
+                    ? `Alarm ${fmt(it.when)} için kuruldu. (iOS kısıtı: bildirimle çalar.)`
+                    : 'Bildirim izni vermen gerekiyor. Ayarlar > JARVIS > Bildirimler.';
+                case 'reminder':
+                  return (await schedule('🔔 Hatırlatıcı', it.text, it.when))
+                    ? `Tamam, ${fmt(it.when)} zamanında "${it.text}" diye hatırlatacağım.`
+                    : 'Bildirim izni vermen gerekiyor.';
+                case 'note':
+                  await addNote(it.text);
+                  return `Not alındı: "${it.text}"`;
+                case 'listNotes': {
+                  const n = await listNotes();
+                  return n.length ? 'Son notların: ' + n.map((x, i) => `${i + 1}) ${x}`).join(' ') : 'Henüz notun yok.';
+                }
+                case 'clearHistory':
+                  await clearHistory();
+                  events.onClear?.();
+                  return 'Konuşma geçmişi silindi.';
+                case 'openApp':
+                  try { await Linking.openURL(it.url); return `${it.app} açılıyor.`; }
+                  catch { return `${it.app} uygulamasını açamadım.`; }
+                case 'call':
+                  return await callPerson(it.query);
+                case 'message':
+                  return await sendMessage(it.channel, it.raw);
+                default:
+                  return null;
               }
-              case 'clearHistory':
-                await clearHistory();
-                events.onClear?.();
-                return 'Konuşma geçmişi silindi.';
-              case 'openApp':
-                try { await Linking.openURL(it.url); return `${it.app} açılıyor.`; }
-                catch { return `${it.app} uygulamasını açamadım.`; }
+            } catch (e: any) {
+              return 'Komut çalışmadı: ' + String(e?.message ?? e);
             }
           }
           JARVIS_EOF
           mkdir -p "$(dirname 'src/tools/intent.ts')"
           cat > 'src/tools/intent.ts' <<'JARVIS_EOF'
           // Türkçe komutları kural tabanlı çözer (küçük modellerden daha güvenilir).
+          import { trLower } from './text';
+
           export type Intent =
             | { type: 'alarm'; when: Date; label: string }
             | { type: 'reminder'; when: Date; text: string }
@@ -570,6 +715,8 @@ jobs:
             | { type: 'clearHistory' }
             | { type: 'listNotes' }
             | { type: 'openApp'; app: string; url: string }
+            | { type: 'call'; query: string }
+            | { type: 'message'; channel: 'whatsapp' | 'sms'; raw: string }
             | null;
 
           const APPS: Record<string, string> = {
@@ -579,26 +726,39 @@ jobs:
             müzik: 'music://', notlar: 'mobilenotes://', takvim: 'calshow://',
           };
 
-          const lower = (s: string) => s.toLocaleLowerCase('tr-TR').trim();
+          const lower = trLower;
 
-          export function parseWhen(t: string, now = new Date()): { when: Date; matched: string } | null {
+          export function parseWhen(t: string, now = new Date()): { when: Date; matched: string[] } | null {
             const rel = t.match(/(\d+)\s*(saniye|dakika|dk|saat)\s*(?:sonra|içinde)/);
             if (rel) {
               const n = parseInt(rel[1], 10);
               const unit = rel[2];
               const ms = unit === 'saniye' ? n * 1000 : unit === 'saat' ? n * 3600_000 : n * 60_000;
-              return { when: new Date(now.getTime() + ms), matched: rel[0] };
+              return { when: new Date(now.getTime() + ms), matched: [rel[0]] };
             }
-            const clock = t.match(/(yarın\s+)?saat\s*(\d{1,2})(?:[:.\s](\d{2}))?(?:'?\s*(?:de|da|te|ta))?/);
-            if (clock) {
-              const d = new Date(now);
-              d.setHours(parseInt(clock[2], 10), clock[3] ? parseInt(clock[3], 10) : 0, 0, 0);
-              if (clock[1]) d.setDate(d.getDate() + 1);
-              else if (d <= now) d.setDate(d.getDate() + 1);
-              return { when: d, matched: clock[0] };
-            }
-            return null;
+            const c1 = t.match(/saat\s*(\d{1,2})(?:[:.\s](\d{2}))?(?:['’]?\s*(?:de|da|te|ta)\b)?/);
+            const c2 = c1 ? null : t.match(/(\d{1,2})[:.](\d{2})(?:['’]?\s*(?:de|da|te|ta)\b)?/);
+            const c3 = c1 || c2 ? null : t.match(/(\d{1,2})['’]\s*(?:de|da|te|ta)\b/);
+            const c = c1 || c2 || c3;
+            if (!c) return null;
+            let h = parseInt(c[1], 10);
+            const mi = c[2] ? parseInt(c[2], 10) : 0;
+            if (h > 23 || mi > 59) return null;
+            const part = t.match(/akşam|öğleden sonra|gece/);
+            if (part && h < 12) h += 12;
+            const d = new Date(now);
+            d.setHours(h, mi, 0, 0);
+            const tomorrow = /yarın/.test(t);
+            if (tomorrow) d.setDate(d.getDate() + 1);
+            else if (d <= now) d.setDate(d.getDate() + 1);
+            const matched = [c[0]];
+            for (const w of ['yarın', 'bugün', 'öğleden sonra', 'akşam', 'sabah', 'gece']) if (t.includes(w)) matched.push(w);
+            return { when: d, matched };
           }
+
+          const FILLER = new Set(['bana', 'beni', 'lütfen', 'jarvis', 'ekle', 'kur', 'diye']);
+          const SEND_VERBS = new Set(['yaz', 'gönder', 'at', 'ilet', 'söyle', 'yolla', 'yazar', 'atar', 'gönderir', 'yollar']);
+          const CALL_RE = /^(.*?)(?:^|\s)(ara|arar mısın|arayalım|aralım|arasana|arayabilir misin|telefon et|telefon edebilir misin|telefon aç)\s*[.!?]*$/;
 
           export function parseIntent(raw: string): Intent {
             const t = lower(raw);
@@ -610,6 +770,23 @@ jobs:
             const note = t.match(/(?:not\s*(?:al|et|yaz)|not defterine yaz)[:,]?\s*(.*)/) || t.match(/(.*)\s+diye\s+not\s*(?:al|et|yaz)/);
             if (note && note[1]?.trim()) return { type: 'note', text: note[1].trim() };
 
+            // --- Mesaj gönderme (WhatsApp varsayılan, "sms" denirse SMS) ---
+            const toks = t.replace(/[.,!?:;]/g, ' ').split(/\s+/).map(x => x.replace(/['’].*$/, '')).filter(Boolean);
+            const hasSend = toks.some(x => SEND_VERBS.has(x));
+            const hasWa = toks.some(x => /^(whatsapp|vatsap|watsap)$/.test(x));
+            const hasSms = toks.some(x => x === 'sms');
+            const hasMsg = toks.some(x => /^mesaj(ı|ını|i)?$/.test(x));
+            if (hasSend && (hasWa || hasSms || hasMsg)) {
+              return { type: 'message', channel: hasSms && !hasWa ? 'sms' : 'whatsapp', raw };
+            }
+
+            // --- Arama ---
+            const call = t.match(CALL_RE);
+            if (call) {
+              const q = call[1].split(/\s+/).filter(w => w && !FILLER.has(w)).join(' ').trim();
+              if (q && !/alarm|hatırlat/.test(q)) return { type: 'call', query: q };
+            }
+
             if (/alarm/.test(t)) {
               const w = parseWhen(t);
               if (w) return { type: 'alarm', when: w.when, label: 'Alarm' };
@@ -618,7 +795,10 @@ jobs:
             if (/hatırlat/.test(t)) {
               const w = parseWhen(t);
               if (w) {
-                const text = t.replace(w.matched, '').replace(/\b(bana|beni|lütfen|hatırlat|hatırlatır mısın)\b/g, '').replace(/\s+/g, ' ').trim();
+                let rest = t;
+                for (const m of w.matched) rest = rest.replace(m, ' ');
+                let text = rest.split(/\s+/).filter(x => x && !FILLER.has(x) && !x.startsWith('hatırlat') && x !== 'mısın').join(' ').trim();
+                text = text.replace(/m([ae])m([ıi])$/, 'm$1n$2'); // "içmemi" -> "içmeni"
                 return { type: 'reminder', when: w.when, text: text || 'Hatırlatıcı' };
               }
             }
@@ -633,11 +813,25 @@ jobs:
             return null;
           }
           JARVIS_EOF
+          mkdir -p "$(dirname 'src/tools/text.ts')"
+          cat > 'src/tools/text.ts' <<'JARVIS_EOF'
+          // Türkçe metin yardımcıları (İ/I sorunsuz küçük harf, ek temizleme).
+          export const trLower = (s: string) => s.replace(/İ/g, 'i').replace(/I/g, 'ı').toLowerCase();
+
+          /** "Hilmi DM'i" -> ['hilmi','dm']  (kesme işaretinden sonraki ekleri atar) */
+          export const wordsOf = (s: string) =>
+            trLower(s)
+              .replace(/['’`´][a-zçğıöşü]*/g, ' ')
+              .replace(/[^a-z0-9çğıöşü\s]/g, ' ')
+              .split(/\s+/)
+              .filter(Boolean);
+          JARVIS_EOF
           mkdir -p "$(dirname 'src/ui/MainScreen.tsx')"
           cat > 'src/ui/MainScreen.tsx' <<'JARVIS_EOF'
           import React, { useCallback, useEffect, useRef, useState } from 'react';
           import { Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
-          import Orb, { OrbState } from './Orb';
+          import Svg, { Defs, Path, Pattern, Rect } from 'react-native-svg';
+          import Orb, { OrbState, ORB_COLORS } from './Orb';
           import { selectModels } from '../ai/modelSelector';
           import { ensureModel } from '../ai/download';
           import { loadLLM } from '../ai/llm';
@@ -651,13 +845,43 @@ jobs:
           let uid = 0;
           const nid = () => String(++uid);
 
+          const CY = '#14d2ff';
+          const MONO = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
+
+          function Grid() {
+            return (
+              <Svg style={StyleSheet.absoluteFill} pointerEvents="none">
+                <Defs>
+                  <Pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse">
+                    <Path d="M36 0H0V36" stroke="#0e4a5c" strokeWidth="0.6" fill="none" opacity={0.35} />
+                  </Pattern>
+                </Defs>
+                <Rect width="100%" height="100%" fill="url(#grid)" />
+              </Svg>
+            );
+          }
+
+          const HELP =
+            '• "Ahmet\'i ara"\n' +
+            '• "Ahmet\'e WhatsApp\'tan akşam geliyorum yaz"\n' +
+            '• "Ayşe\'ye sms at: geç kalacağım"\n' +
+            '• "10 dakika sonra su içmemi hatırlat"\n' +
+            '• "yarın saat 9\'da toplantıyı hatırlat"\n' +
+            '• "saat 7\'de alarm kur"\n' +
+            '• "not al: süt al" / "notlarımı göster"\n' +
+            '• "Spotify aç", "harita aç"\n\n' +
+            'Not: iOS, arama ve mesajı kendiliğinden göndermeye izin vermez. Uygulama hazırlar, son tuşa sen basarsın.';
+
           export default function MainScreen() {
             const [state, setState] = useState<OrbState>('loading');
             const [status, setStatus] = useState('Başlatılıyor…');
             const [rows, setRows] = useState<Row[]>([]);
             const [input, setInput] = useState('');
             const [ready, setReady] = useState(false);
+            const [sysInfo, setSysInfo] = useState('…');
+            const [voiceLabel, setVoiceLabel] = useState('SES …');
             const listRef = useRef<FlatList<Row>>(null);
+            const noteRef = useRef('');
 
             useEffect(() => {
               (async () => {
@@ -666,6 +890,7 @@ jobs:
                   const hist = await recentMessages(30);
                   setRows(hist.map(m => ({ id: nid(), role: m.role, text: m.content })));
                   const sel = await selectModels();
+                  setSysInfo(`${sel.ramGb.toFixed(1)} GB · ${sel.llm.name}`);
                   setStatus(`${sel.ramGb.toFixed(1)} GB RAM → ${sel.llm.name} + ${sel.stt.name}`);
                   const llmPath = await ensureModel(sel.llm.url, sel.llm.file, (p, m) => setStatus(`${sel.llm.name} indiriliyor: ${m} MB${p > 0 ? ` (%${Math.round(p * 100)})` : ''}`));
                   const sttPath = await ensureModel(sel.stt.url, sel.stt.file, (p, m) => setStatus(`${sel.stt.name} indiriliyor: ${m} MB${p > 0 ? ` (%${Math.round(p * 100)})` : ''}`));
@@ -673,7 +898,7 @@ jobs:
                   await loadLLM(llmPath, sel.llm.ctx);
                   await loadSTT(sttPath);
                   setReady(true); setState('idle'); setStatus('Hazır. Dinliyorum.');
-                  initVoice(s => setStatus(s));
+                  initVoice(s => setStatus(s)).then(ok => setVoiceLabel(ok ? 'SES PIPER' : 'SES iOS')).catch(() => setVoiceLabel('SES iOS'));
                 } catch (e: any) { setStatus('Hata: ' + (e?.message ?? e)); }
               })();
             }, []);
@@ -693,8 +918,18 @@ jobs:
                 const reply = await respond(t, tok => setRows(r => r.map(x => (x.id === aId ? { ...x, text: x.text + tok } : x))));
                 setRows(r => (r.some(x => x.id === aId) ? r.map(x => (x.id === aId ? { ...x, text: reply } : x)) : [...r, { id: aId, role: 'assistant', text: reply }]));
                 setState('speaking'); setStatus('Konuşuyorum…');
-                try { await speak(reply, () => { setState('idle'); }, s => setStatus(s)); }
-                catch (e: any) { setState('idle'); setStatus('Ses hatası: ' + (e?.message ?? e)); }
+                noteRef.current = '';
+                try {
+                  await speak(
+                    reply,
+                    () => { setState('idle'); setStatus(noteRef.current.includes('yedek') ? noteRef.current : 'Hazır. Dinliyorum.'); },
+                    s => {
+                      noteRef.current = s;
+                      setStatus(s);
+                      if (s.startsWith('Ses motoru')) setVoiceLabel(s.includes('iOS') ? 'SES iOS' : 'SES PIPER');
+                    },
+                  );
+                } catch (e: any) { setState('idle'); setStatus('Ses hatası: ' + (e?.message ?? e)); }
               } catch (e: any) { setState('idle'); setStatus('Hata: ' + (e?.message ?? e)); }
             }, [ready]);
 
@@ -726,27 +961,60 @@ jobs:
               } catch (e: any) { setState('idle'); setStatus('Mikrofon hatası: ' + (e?.message ?? e)); }
             }, [state, ready, send]);
 
+            const online = state !== 'loading';
+            const col = ORB_COLORS[state];
+
             return (
               <SafeAreaView style={s.root}>
+                <Grid />
                 <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-                  <View style={s.header}><Text style={s.title}>J.A.R.V.I.S</Text><Pressable style={s.trash} onPress={clearChat}><Text style={{ fontSize: 18 }}>🗑</Text></Pressable></View>
+                  <View style={s.header}>
+                    <Text style={s.title}>J.A.R.V.I.S</Text>
+                    <Text style={s.sub}>JUST A RATHER VERY INTELLIGENT SYSTEM</Text>
+                    <Pressable style={s.trash} onPress={clearChat}><Text style={{ fontSize: 18 }}>🗑</Text></Pressable>
+                  </View>
+
+                  <View style={s.hud}>
+                    <Text style={[s.hudTxt, { color: online ? CY : '#5b8aa0' }]}>● {online ? 'ONLINE' : 'YÜKLENİYOR'}</Text>
+                    <Text style={s.hudMid}>{sysInfo}</Text>
+                    <Text style={[s.hudTxt, { color: CY }]}>{voiceLabel}</Text>
+                  </View>
+
                   <Orb state={state} />
-                  <Text style={s.status}>{status}</Text>
-                  <FlatList
-                    ref={listRef} style={s.list} data={rows} keyExtractor={r => r.id}
-                    onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
-                    renderItem={({ item }) => (
-                      <View style={[s.bubble, item.role === 'user' ? s.user : s.ai]}>
-                        <Text style={s.txt}>{item.text || '…'}</Text>
-                      </View>
-                    )}
-                  />
+                  <Text style={[s.status, { color: col }]} numberOfLines={3}>› {status}</Text>
+
+                  <View style={s.panel}>
+                    <View style={[s.corner, s.tl]} /><View style={[s.corner, s.tr]} />
+                    <View style={[s.corner, s.bl]} /><View style={[s.corner, s.br]} />
+                    <FlatList
+                      ref={listRef} data={rows} keyExtractor={r => r.id}
+                      contentContainerStyle={{ padding: 14 }}
+                      onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
+                      renderItem={({ item }) =>
+                        item.role === 'user' ? (
+                          <View style={s.userBox}><Text style={s.userTxt}>{item.text}</Text></View>
+                        ) : (
+                          <View style={s.aiBox}>
+                            <Text style={s.aiLabel}>JARVIS</Text>
+                            <Text style={s.aiTxt}>{item.text || '…'}</Text>
+                          </View>
+                        )
+                      }
+                    />
+                  </View>
+
                   <View style={s.bar}>
-                    <TextInput style={s.input} value={input} onChangeText={setInput} placeholder="Yaz veya konuş…" placeholderTextColor="#557"
-                      onSubmitEditing={() => send(input)} returnKeyType="send" editable={ready} />
-                    <Pressable style={s.send} onPress={() => send(input)}><Text style={{ fontSize: 20, color: '#00e5ff' }}>➤</Text></Pressable>
+                    <Pressable style={s.sq} onPress={() => Alert.alert('Neler yapabilirim?', HELP)}>
+                      <Text style={{ fontSize: 20, color: CY }}>?</Text>
+                    </Pressable>
+                    <TextInput
+                      style={s.input} value={input} onChangeText={setInput}
+                      placeholder="Komut yaz veya mikrofona dokun…" placeholderTextColor="#3d6a7a"
+                      onSubmitEditing={() => send(input)} returnKeyType="send" editable={ready}
+                    />
+                    <Pressable style={s.sq} onPress={() => send(input)}><Text style={{ fontSize: 22, color: CY }}>➤</Text></Pressable>
                     <Pressable style={[s.mic, state === 'listening' && s.micOn]} onPress={toggleMic}>
-                      <Text style={{ fontSize: 22 }}>{state === 'listening' ? '■' : '🎙'}</Text>
+                      <Text style={{ fontSize: 26 }}>{state === 'listening' ? '■' : '🎤'}</Text>
                     </Pressable>
                   </View>
                 </KeyboardAvoidingView>
@@ -754,71 +1022,150 @@ jobs:
             );
           }
 
+          const B = 3;
           const s = StyleSheet.create({
-            root: { flex: 1, backgroundColor: '#05080f' },
-            title: { color: '#00e5ff', textAlign: 'center', fontSize: 20, letterSpacing: 6, fontWeight: '700', marginTop: 8 },
-            status: { color: '#7fa8b8', textAlign: 'center', fontSize: 12, marginVertical: 6, paddingHorizontal: 16 },
-            list: { flex: 1, paddingHorizontal: 12 },
-            bubble: { maxWidth: '85%', padding: 10, borderRadius: 14, marginVertical: 4 },
-            user: { alignSelf: 'flex-end', backgroundColor: '#0b3a4a' },
-            ai: { alignSelf: 'flex-start', backgroundColor: '#12182a', borderWidth: 1, borderColor: '#1c2b4a' },
-            txt: { color: '#e6f7ff', fontSize: 15 },
-            bar: { flexDirection: 'row', padding: 10, gap: 8, alignItems: 'center' },
-            input: { flex: 1, backgroundColor: '#0d1424', color: '#e6f7ff', borderRadius: 22, paddingHorizontal: 16, height: 44, borderWidth: 1, borderColor: '#1c2b4a' },
-            mic: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#0d1424', borderWidth: 1, borderColor: '#00e5ff', alignItems: 'center', justifyContent: 'center' },
-            micOn: { backgroundColor: '#00ff9d' },
-            header: { alignItems: 'center', justifyContent: 'center' },
-            trash: { position: 'absolute', right: 16, top: 6, width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: '#0d1424', borderWidth: 1, borderColor: '#1c2b4a' },
-            send: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#0d1424', borderWidth: 1, borderColor: '#1c2b4a', alignItems: 'center', justifyContent: 'center' },
+            root: { flex: 1, backgroundColor: '#020a10' },
+            header: { alignItems: 'center', justifyContent: 'center', paddingTop: 10 },
+            title: {
+              color: CY, fontFamily: MONO, fontSize: 26, letterSpacing: 8, fontWeight: '600',
+              textShadowColor: CY, textShadowRadius: 14, textShadowOffset: { width: 0, height: 0 },
+            },
+            sub: { color: '#2f7f95', fontFamily: MONO, fontSize: 9.5, letterSpacing: 3.5, marginTop: 4 },
+            trash: {
+              position: 'absolute', right: 14, top: 8, width: 44, height: 44, alignItems: 'center', justifyContent: 'center',
+              backgroundColor: '#04141c', borderWidth: 1, borderColor: '#0e4a5c',
+            },
+            hud: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 18, marginTop: 14, marginBottom: 6 },
+            hudTxt: { fontFamily: MONO, fontSize: 13, letterSpacing: 2 },
+            hudMid: { color: '#6f98a8', fontFamily: MONO, fontSize: 13, letterSpacing: 1 },
+            status: { fontFamily: MONO, fontSize: 14, textAlign: 'center', marginTop: 8, marginBottom: 8, paddingHorizontal: 16 },
+            panel: { flex: 1, marginHorizontal: 14, backgroundColor: 'rgba(0,18,28,0.85)', borderWidth: 1, borderColor: 'rgba(20,210,255,0.12)' },
+            corner: { position: 'absolute', width: 24, height: 24, borderColor: CY, zIndex: 2 },
+            tl: { top: -1, left: -1, borderTopWidth: B, borderLeftWidth: B },
+            tr: { top: -1, right: -1, borderTopWidth: B, borderRightWidth: B },
+            bl: { bottom: -1, left: -1, borderBottomWidth: B, borderLeftWidth: B },
+            br: { bottom: -1, right: -1, borderBottomWidth: B, borderRightWidth: B },
+            userBox: { alignSelf: 'flex-end', maxWidth: '88%', borderRightWidth: 3, borderRightColor: '#3d6a7a', paddingRight: 12, marginVertical: 9 },
+            userTxt: { color: '#9fb8c4', fontFamily: MONO, fontSize: 15, textAlign: 'right' },
+            aiBox: { alignSelf: 'flex-start', maxWidth: '92%', borderLeftWidth: 3, borderLeftColor: CY, paddingLeft: 12, marginVertical: 9 },
+            aiLabel: { color: CY, fontFamily: MONO, fontSize: 11, letterSpacing: 4, marginBottom: 3 },
+            aiTxt: { color: '#e6f7ff', fontFamily: MONO, fontSize: 15, lineHeight: 22 },
+            bar: { flexDirection: 'row', paddingHorizontal: 14, paddingVertical: 12, gap: 10, alignItems: 'center' },
+            input: {
+              flex: 1, height: 52, backgroundColor: '#03121a', color: '#e6f7ff', fontFamily: MONO, fontSize: 14,
+              borderWidth: 1.5, borderColor: CY, paddingHorizontal: 14,
+            },
+            sq: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center', backgroundColor: '#03121a', borderWidth: 1.5, borderColor: CY },
+            mic: { width: 62, height: 62, borderRadius: 31, borderWidth: 3, borderColor: CY, alignItems: 'center', justifyContent: 'center', backgroundColor: '#03121a' },
+            micOn: { backgroundColor: '#00ff9d', borderColor: '#00ff9d' },
           });
           JARVIS_EOF
           mkdir -p "$(dirname 'src/ui/Orb.tsx')"
           cat > 'src/ui/Orb.tsx' <<'JARVIS_EOF'
           import React, { useEffect, useRef } from 'react';
           import { Animated, Easing, StyleSheet, View } from 'react-native';
+          import Svg, { Circle, Defs, Line, Path, RadialGradient, Stop } from 'react-native-svg';
 
           export type OrbState = 'loading' | 'idle' | 'listening' | 'thinking' | 'speaking';
-          const COLORS: Record<OrbState, string> = {
-            loading: '#5b6b7a', idle: '#00e5ff', listening: '#00ff9d', thinking: '#b388ff', speaking: '#ffb300',
+          export const ORB_COLORS: Record<OrbState, string> = {
+            loading: '#5b8aa0', idle: '#14d2ff', listening: '#00ff9d', thinking: '#b388ff', speaking: '#ffb300',
           };
 
+          const C = 150;
+          const pt = (r: number, deg: number) => {
+            const a = ((deg - 90) * Math.PI) / 180;
+            return [C + r * Math.cos(a), C + r * Math.sin(a)];
+          };
+          const arc = (r: number, a0: number, a1: number) => {
+            const [x0, y0] = pt(r, a0);
+            const [x1, y1] = pt(r, a1);
+            return `M${x0.toFixed(2)} ${y0.toFixed(2)} A${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+          };
+
+          function Ticks({ n, r0, r1, w, color, longEvery, rLong }: { n: number; r0: number; r1: number; w: number; color: string; longEvery?: number; rLong?: number }) {
+            return (
+              <>
+                {Array.from({ length: n }, (_, i) => {
+                  const deg = (i * 360) / n;
+                  const long = !!longEvery && i % longEvery === 0;
+                  const [x0, y0] = pt(long ? rLong ?? r0 : r0, deg);
+                  const [x1, y1] = pt(r1, deg);
+                  return <Line key={i} x1={x0} y1={y0} x2={x1} y2={y1} stroke={color} strokeWidth={long ? w * 2.5 : w} strokeLinecap="round" />;
+                })}
+              </>
+            );
+          }
+
+          const Layer = ({ style, children }: { style: any; children: React.ReactNode }) => (
+            <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, style]}>
+              <Svg width="100%" height="100%" viewBox="0 0 300 300">{children}</Svg>
+            </Animated.View>
+          );
+
           export default function Orb({ state }: { state: OrbState }) {
+            const s1 = useRef(new Animated.Value(0)).current;
+            const s2 = useRef(new Animated.Value(0)).current;
+            const s3 = useRef(new Animated.Value(0)).current;
             const pulse = useRef(new Animated.Value(0)).current;
-            const spin = useRef(new Animated.Value(0)).current;
 
             useEffect(() => {
-              const speed = state === 'idle' || state === 'loading' ? 2200 : state === 'thinking' ? 700 : 900;
-              const p = Animated.loop(Animated.sequence([
-                Animated.timing(pulse, { toValue: 1, duration: speed, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
-                Animated.timing(pulse, { toValue: 0, duration: speed, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
+              const k = state === 'thinking' ? 0.2 : state === 'listening' || state === 'speaking' ? 0.5 : 1;
+              const mk = (v: Animated.Value, ms: number) =>
+                Animated.loop(Animated.timing(v, { toValue: 1, duration: ms * k, easing: Easing.linear, useNativeDriver: true }));
+              [s1, s2, s3].forEach(v => v.setValue(0));
+              const loops = [mk(s1, 30000), mk(s2, 16000), mk(s3, 45000)];
+              const ps = state === 'idle' || state === 'loading' ? 2200 : 650;
+              const pl = Animated.loop(Animated.sequence([
+                Animated.timing(pulse, { toValue: 1, duration: ps, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
+                Animated.timing(pulse, { toValue: 0, duration: ps, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
               ]));
-              const s = Animated.loop(Animated.timing(spin, { toValue: 1, duration: state === 'thinking' ? 1500 : 9000, easing: Easing.linear, useNativeDriver: true }));
-              p.start(); s.start();
-              return () => { p.stop(); s.stop(); };
-            }, [state, pulse, spin]);
+              loops.forEach(l => l.start());
+              pl.start();
+              return () => { loops.forEach(l => l.stop()); pl.stop(); };
+            }, [state, s1, s2, s3, pulse]);
 
-            const c = COLORS[state];
-            const scale = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.92, state === 'listening' ? 1.25 : 1.1] });
-            const glow = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.25, 0.7] });
-            const rot = spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
-            const rotRev = spin.interpolate({ inputRange: [0, 1], outputRange: ['360deg', '0deg'] });
+            const c = ORB_COLORS[state];
+            const fwd = (v: Animated.Value) => v.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
+            const rev = (v: Animated.Value) => v.interpolate({ inputRange: [0, 1], outputRange: ['360deg', '0deg'] });
+            const scale = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.9, state === 'listening' ? 1.3 : 1.12] });
 
             return (
               <View style={styles.wrap}>
-                <Animated.View style={[styles.glow, { backgroundColor: c, opacity: glow, transform: [{ scale }] }]} />
-                <Animated.View style={[styles.ring, { borderColor: c, borderStyle: 'dashed', transform: [{ rotate: rot }] }]} />
-                <Animated.View style={[styles.ring2, { borderColor: c, transform: [{ rotate: rotRev }] }]} />
-                <Animated.View style={[styles.core, { backgroundColor: c, transform: [{ scale }] }]} />
+                <Svg style={StyleSheet.absoluteFill} width="100%" height="100%" viewBox="0 0 300 300">
+                  <Defs>
+                    <RadialGradient id="g" cx="50%" cy="50%" r="50%">
+                      <Stop offset="0" stopColor={c} stopOpacity="0.45" />
+                      <Stop offset="1" stopColor={c} stopOpacity="0.12" />
+                    </RadialGradient>
+                  </Defs>
+                  <Circle cx={C} cy={C} r={120} fill="#031219" />
+                  <Circle cx={C} cy={C} r={120} fill="url(#g)" />
+                </Svg>
+                <Layer style={{ transform: [{ rotate: fwd(s1) }] }}>
+                  <Ticks n={72} r0={134} r1={146} w={3.4} color={c} />
+                </Layer>
+                <Layer style={{ transform: [{ rotate: rev(s3) }] }}>
+                  <Ticks n={120} r0={112} r1={118} w={0.9} color={c} longEvery={10} rLong={104} />
+                </Layer>
+                <Layer style={{ transform: [{ rotate: fwd(s2) }] }}>
+                  <Path d={arc(98, -55, 65)} stroke={c} strokeWidth={5} fill="none" strokeLinecap="round" />
+                  <Path d={arc(98, 150, 245)} stroke={c} strokeWidth={5} fill="none" strokeLinecap="round" />
+                  <Path d={arc(76, 200, 340)} stroke={c} strokeWidth={6} fill="none" strokeLinecap="round" />
+                </Layer>
+                <Layer style={{ transform: [{ rotate: rev(s1) }] }}>
+                  <Circle cx={C} cy={C} r={88} stroke={c} strokeWidth={1.2} strokeDasharray="3 6" fill="none" opacity={0.8} />
+                </Layer>
+                <Layer style={{ transform: [{ scale }] }}>
+                  <Circle cx={C} cy={C} r={38} fill={c} opacity={0.22} />
+                  <Circle cx={C} cy={C} r={44} stroke={c} strokeWidth={3} fill="none" />
+                  <Circle cx={C} cy={C} r={21} fill="#ffffff" />
+                </Layer>
               </View>
             );
           }
 
           const styles = StyleSheet.create({
-            wrap: { width: 220, height: 220, alignItems: 'center', justifyContent: 'center', alignSelf: 'center' },
-            glow: { position: 'absolute', width: 200, height: 200, borderRadius: 100 },
-            ring: { position: 'absolute', width: 210, height: 210, borderRadius: 105, borderWidth: 2 },
-            ring2: { position: 'absolute', width: 175, height: 175, borderRadius: 88, borderWidth: 3, borderTopColor: 'transparent', borderBottomColor: 'transparent' },
-            core: { width: 90, height: 90, borderRadius: 45 },
+            wrap: { width: 250, height: 250, alignSelf: 'center' },
           });
           JARVIS_EOF
 
@@ -827,6 +1174,7 @@ jobs:
         run: |
           P=/usr/libexec/PlistBuddy
           $P -c "Add :NSMicrophoneUsageDescription string 'Sesli komutlar icin mikrofon gerekli.'" Info.plist
+          $P -c "Add :NSContactsUsageDescription string 'Aramak ve mesaj gondermek icin rehber gerekli.'" Info.plist
           $P -c "Add :LSApplicationQueriesSchemes array" Info.plist
           i=0
           for s in whatsapp maps mailto sms tel youtube instagram spotify tg twitter photos-redirect music mobilenotes calshow; do
