@@ -271,6 +271,42 @@ jobs:
                       config.preferences.isElementFullscreenEnabled = true
                   }
 
+                  // Klavye + viewport düzeltmesi
+                  let js = """
+                  (function(){
+                    var m = document.querySelector('meta[name=viewport]');
+                    if (m) {
+                      m.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover');
+                    }
+
+                    document.documentElement.style.overflow = 'hidden';
+                    document.body.style.overflow = 'hidden';
+                    document.documentElement.style.width = '100%';
+                    document.body.style.width = '100%';
+
+                    function adjustHeight() {
+                      var h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+                      document.documentElement.style.height = h + 'px';
+                      document.body.style.height = h + 'px';
+                      document.documentElement.style.setProperty('--vh', (h * 0.01) + 'px');
+                    }
+
+                    if (window.visualViewport) {
+                      window.visualViewport.addEventListener('resize', adjustHeight);
+                      window.visualViewport.addEventListener('scroll', adjustHeight);
+                    }
+                    window.addEventListener('resize', adjustHeight);
+                    adjustHeight();
+
+                    // Input yazı rengi
+                    var style = document.createElement('style');
+                    style.textContent = 'input,textarea{color:#e8f6ff!important;-webkit-text-fill-color:#e8f6ff!important;caret-color:#4de1ff!important}input::placeholder,textarea::placeholder{color:#8aa4b5!important;-webkit-text-fill-color:#8aa4b5!important}';
+                    document.head.appendChild(style);
+                  })();
+                  """
+                  let script = WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+                  config.userContentController.addUserScript(script)
+
                   let web = WKWebView(frame: .zero, configuration: config)
                   web.navigationDelegate = context.coordinator
                   web.uiDelegate = context.coordinator
@@ -278,7 +314,6 @@ jobs:
                   web.backgroundColor = .black
                   web.scrollView.backgroundColor = .black
 
-                  // Web içeriğinin cihazın gerçek safe-area değerlerini görmesini sağlıyoruz
                   web.scrollView.contentInsetAdjustmentBehavior = .never
                   web.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
                   web.scrollView.contentInset = .zero
@@ -288,6 +323,10 @@ jobs:
                   web.scrollView.alwaysBounceVertical = false
                   web.scrollView.showsVerticalScrollIndicator = false
                   web.scrollView.showsHorizontalScrollIndicator = false
+
+                  if #available(iOS 11.0, *) {
+                      web.insetsLayoutMarginsFromSafeArea = false
+                  }
 
                   let press = UILongPressGestureRecognizer(target: context.coordinator,
                                                            action: #selector(Coordinator.longPress(_:)))
@@ -312,6 +351,7 @@ jobs:
 
               func updateUIView(_ uiView: WKWebView, context: Context) {
                   uiView.setNeedsLayout()
+                  uiView.layoutIfNeeded()
               }
 
               @MainActor
@@ -608,15 +648,46 @@ jobs:
         run: |
           cat >> web/src/styles.css <<'CSS_SONU'
 
-          /* iPhone düzeni */
-          .app { grid-template-columns: minmax(0, 1fr); width: 100%; }
+          /* iPhone düzeni + klavye */
+          html, body {
+            height: 100%;
+            height: 100dvh;
+            overflow: hidden !important;
+            width: 100% !important;
+          }
+          .app {
+            grid-template-columns: minmax(0, 1fr);
+            width: 100%;
+            height: 100%;
+            height: 100dvh;
+            max-height: 100dvh;
+          }
           .app > * { min-width: 0; max-width: 100%; }
+
           @media (max-width: 600px) {
-            .app .dock { flex-wrap: wrap; justify-content: center; gap: 8px; padding: 8px 10px 6px; }
-            .app .dock .ask { order: -1; flex: 1 0 100%; min-width: 0; }
-            .app .dock .ask input { width: 100%; font-size: 16px; }
-            .app .dock .icon-btn { flex: none; width: 40px; height: 40px; }
-            .app .dock .mic { flex: none; }
+            .app .dock {
+              flex-wrap: wrap;
+              justify-content: center;
+              gap: 8px;
+              padding: 8px 10px max(6px, env(safe-area-inset-bottom));
+            }
+            .app .dock .ask {
+              order: -1;
+              flex: 1 0 100%;
+              min-width: 0;
+            }
+            .app .dock .ask input {
+              width: 100%;
+              font-size: 16px;
+            }
+            .app .dock .icon-btn {
+              flex: none;
+              width: 40px;
+              height: 40px;
+            }
+            .app .dock .mic {
+              flex: none;
+            }
           }
           CSS_SONU
 
