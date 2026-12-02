@@ -52,56 +52,59 @@ jobs:
               @State private var waiting = Server.crashedLastTime
 
               var body: some View {
-                  ZStack {
-                      Color.black.ignoresSafeArea(.all)
+                  GeometryReader { geo in
+                      ZStack {
+                          Color.black.ignoresSafeArea(.all)
 
-                      if ready {
-                          WebView(url: Server.url, token: Server.token,
-                                  onError: { status = $0; showLog = true; readLog() },
-                                  onSettings: { showLog = true; readLog() })
-                              .id(reloadID)
-                              .ignoresSafeArea(.all)
-                      }
-
-                      if !ready || showLog {
-                          VStack(spacing: 12) {
-                              Text(status)
-                                  .font(.headline)
-                                  .foregroundColor(.white)
-                              ScrollView {
-                                  Text(log)
-                                      .font(.system(size: 11, design: .monospaced))
-                                      .foregroundColor(.white)
-                                      .frame(maxWidth: .infinity, alignment: .leading)
-                              }
-                              if waiting {
-                                  Button("Tekrar başlat") {
-                                      waiting = false
-                                      status = "Jarvis başlatılıyor…"
-                                      log = ""
-                                      Task { await boot() }
-                                  }
-                                  .buttonStyle(.borderedProminent)
-                              }
-                              if ready {
-                                  Button("Yeniden yükle") { reloadID = UUID(); showLog = false }
-                                  Button("Kapat") { showLog = false }
-                              }
+                          if ready {
+                              WebView(url: Server.url, token: Server.token,
+                                      onError: { status = $0; showLog = true; readLog() },
+                                      onSettings: { showLog = true; readLog() })
+                                  .id(reloadID)
+                                  .frame(width: geo.size.width, height: geo.size.height)
+                                  .ignoresSafeArea(.all)
                           }
-                          .padding()
-                          .frame(maxWidth: .infinity, maxHeight: .infinity)
-                          .background(Color.black.ignoresSafeArea(.all))
+
+                          if !ready || showLog {
+                              VStack(spacing: 12) {
+                                  Text(status)
+                                      .font(.headline)
+                                      .foregroundColor(.white)
+                                  ScrollView {
+                                      Text(log)
+                                          .font(.system(size: 11, design: .monospaced))
+                                          .foregroundColor(.white)
+                                          .frame(maxWidth: .infinity, alignment: .leading)
+                                  }
+                                  if waiting {
+                                      Button("Tekrar başlat") {
+                                          waiting = false
+                                          status = "Jarvis başlatılıyor…"
+                                          log = ""
+                                          Task { await boot() }
+                                      }
+                                      .buttonStyle(.borderedProminent)
+                                  }
+                                  if ready {
+                                      Button("Yeniden yükle") { reloadID = UUID(); showLog = false }
+                                      Button("Kapat") { showLog = false }
+                                  }
+                              }
+                              .padding()
+                              .frame(maxWidth: .infinity, maxHeight: .infinity)
+                              .background(Color.black.ignoresSafeArea(.all))
+                          }
                       }
-                  }
-                  .ignoresSafeArea(.all)
-                  .statusBarHidden(false)
-                  .task {
-                      if waiting {
-                          status = "Önceki açılışta Jarvis kapandı"
-                          let text = (try? String(contentsOf: Server.logFile, encoding: .utf8)) ?? ""
-                          log = text.isEmpty ? "(günlük boş)" : String(text.suffix(6000))
-                      } else {
-                          await boot()
+                      .ignoresSafeArea(.all)
+                      .statusBarHidden(false)
+                      .task {
+                          if waiting {
+                              status = "Önceki açılışta Jarvis kapandı"
+                              let text = (try? String(contentsOf: Server.logFile, encoding: .utf8)) ?? ""
+                              log = text.isEmpty ? "(günlük boş)" : String(text.suffix(6000))
+                          } else {
+                              await boot()
+                          }
                       }
                   }
               }
@@ -271,6 +274,23 @@ jobs:
                       config.preferences.isElementFullscreenEnabled = true
                   }
 
+                  // Viewport + overflow zorlaması (telefonlarda kayma / taşma engeli)
+                  let js = """
+                  (function(){
+                    var m = document.querySelector('meta[name=viewport]');
+                    if (m) {
+                      m.setAttribute('content',
+                        'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover');
+                    }
+                    document.documentElement.style.overflowX = 'hidden';
+                    document.body.style.overflowX = 'hidden';
+                    document.documentElement.style.width = '100%';
+                    document.body.style.width = '100%';
+                  })();
+                  """
+                  let script = WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+                  config.userContentController.addUserScript(script)
+
                   let web = WKWebView(frame: .zero, configuration: config)
                   web.navigationDelegate = context.coordinator
                   web.uiDelegate = context.coordinator
@@ -278,15 +298,19 @@ jobs:
                   web.backgroundColor = .black
                   web.scrollView.backgroundColor = .black
 
-                  // Web içeriğinin cihazın gerçek safe-area değerlerini görmesini sağlıyoruz
+                  // Safe-area’yı web’e bırak (env() doğru çalışsın)
                   web.scrollView.contentInsetAdjustmentBehavior = .never
                   web.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
                   web.scrollView.contentInset = .zero
                   web.scrollView.scrollIndicatorInsets = .zero
                   web.scrollView.bounces = true
                   web.scrollView.alwaysBounceVertical = false
+                  web.scrollView.alwaysBounceHorizontal = false
                   web.scrollView.showsVerticalScrollIndicator = false
                   web.scrollView.showsHorizontalScrollIndicator = false
+                  if #available(iOS 11.0, *) {
+                      web.insetsLayoutMarginsFromSafeArea = false
+                  }
 
                   let press = UILongPressGestureRecognizer(target: context.coordinator,
                                                            action: #selector(Coordinator.longPress(_:)))
@@ -311,6 +335,7 @@ jobs:
 
               func updateUIView(_ uiView: WKWebView, context: Context) {
                   uiView.setNeedsLayout()
+                  uiView.layoutIfNeeded()
               }
 
               @MainActor
