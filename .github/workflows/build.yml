@@ -432,7 +432,7 @@ jobs:
           });
 
           for (const p of ['server/config', 'server/prompts', 'scenes', 'docs', 'web/dist']) {
-            if (fs.existsSync((p)) fs.cpSync(p, path.join(out, p), { recursive: true });
+            if (fs.existsSync(p)) fs.cpSync(p, path.join(out, p), { recursive: true });
           }
           fs.writeFileSync(path.join(out, 'server/package.json'), '{"type":"module"}');
           DOSYA_SONU
