@@ -17,8 +17,22 @@ jobs:
       - name: Install dependencies
         working-directory: Jarvis
         run: |
-          npm install
-          npm install llama.rn whisper.rn @dr.pogodin/react-native-fs react-native-sherpa-onnx react-native-tts @notifee/react-native \
+          npm_i() {
+            npm install "$@" && return 0
+            echo "npm install basarisiz; kaldirilmis olabilecek paket surumu icin electron-to-chromium sabitleniyor"
+            for v in $(npm view electron-to-chromium versions --json | node -e 'const a=JSON.parse(require("fs").readFileSync(0));console.log(a.filter(x=>/^1\.5\.\d+$/.test(x)).slice(-15).reverse().join(" "))'); do
+              url=$(npm view "electron-to-chromium@$v" dist.tarball)
+              if curl -fsI "$url" >/dev/null; then
+                echo "electron-to-chromium@$v kullaniliyor"
+                npm pkg set "overrides.electron-to-chromium=$v"
+                rm -rf node_modules package-lock.json
+                npm install "$@" && return 0
+              fi
+            done
+            return 1
+          }
+          npm_i
+          npm_i llama.rn whisper.rn @dr.pogodin/react-native-fs react-native-sherpa-onnx react-native-tts @notifee/react-native \
             @op-engineering/op-sqlite react-native-device-info @fugood/react-native-audio-pcm-stream \
             @react-native-documents/picker
 
