@@ -37,7 +37,9 @@ jobs:
           struct JarvisApp: App {
               var body: some Scene {
                   WindowGroup {
-                      RootView().preferredColorScheme(.dark)
+                      RootView()
+                          .preferredColorScheme(.dark)
+                          .statusBar(hidden: false)
                   }
               }
           }
@@ -51,37 +53,41 @@ jobs:
               @State private var waiting = Server.crashedLastTime
 
               var body: some View {
-                  ZStack {
-                      Color.black.ignoresSafeArea()
-                      if ready {
-                          WebView(url: Server.url, token: Server.token,
-                                  onError: { status = $0; showLog = true; readLog() },
-                                  onSettings: { showLog = true; readLog() })
-                              .id(reloadID)
-                              .ignoresSafeArea()
-                      }
-                      if !ready || showLog {
-                          VStack(spacing: 12) {
-                              Text(status).font(.headline)
-                              ScrollView {
-                                  Text(log).font(.system(size: 11, design: .monospaced))
-                                      .frame(maxWidth: .infinity, alignment: .leading)
-                              }
-                              if waiting {
-                                  Button("Tekrar başlat") {
-                                      waiting = false
-                                      status = "Jarvis başlatılıyor…"
-                                      log = ""
-                                      Task { await boot() }
+                  GeometryReader { geo in
+                      ZStack {
+                          Color.black.ignoresSafeArea()
+                          if ready {
+                              WebView(url: Server.url, token: Server.token,
+                                      onError: { status = $0; showLog = true; readLog() },
+                                      onSettings: { showLog = true; readLog() })
+                                  .id(reloadID)
+                                  .frame(width: geo.size.width, height: geo.size.height)
+                                  .ignoresSafeArea(.all)
+                          }
+                          if !ready || showLog {
+                              VStack(spacing: 12) {
+                                  Text(status).font(.headline)
+                                  ScrollView {
+                                      Text(log).font(.system(size: 11, design: .monospaced))
+                                          .frame(maxWidth: .infinity, alignment: .leading)
+                                  }
+                                  if waiting {
+                                      Button("Tekrar başlat") {
+                                          waiting = false
+                                          status = "Jarvis başlatılıyor…"
+                                          log = ""
+                                          Task { await boot() }
+                                      }
+                                  }
+                                  if ready {
+                                      Button("Yeniden yükle") { reloadID = UUID(); showLog = false }
+                                      Button("Kapat") { showLog = false }
                                   }
                               }
-                              if ready {
-                                  Button("Yeniden yükle") { reloadID = UUID(); showLog = false }
-                                  Button("Kapat") { showLog = false }
-                              }
+                              .padding()
+                              .frame(maxWidth: .infinity, maxHeight: .infinity)
+                              .background(Color.black.ignoresSafeArea())
                           }
-                          .padding()
-                          .background(Color.black.ignoresSafeArea())
                       }
                   }
                   .task {
@@ -259,6 +265,9 @@ jobs:
                   config.allowsInlineMediaPlayback = true
                   config.mediaTypesRequiringUserActionForPlayback = []
                   config.websiteDataStore = .default()
+                  if #available(iOS 15.0, *) {
+                      config.preferences.isElementFullscreenEnabled = true
+                  }
 
                   let web = WKWebView(frame: .zero, configuration: config)
                   web.navigationDelegate = context.coordinator
@@ -267,6 +276,12 @@ jobs:
                   web.backgroundColor = .black
                   web.scrollView.backgroundColor = .black
                   web.scrollView.contentInsetAdjustmentBehavior = .never
+                  web.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
+                  web.scrollView.contentInset = .zero
+                  web.scrollView.scrollIndicatorInsets = .zero
+                  if #available(iOS 11.0, *) {
+                      web.scrollView.contentInsetAdjustmentBehavior = .never
+                  }
 
                   let press = UILongPressGestureRecognizer(target: context.coordinator,
                                                            action: #selector(Coordinator.longPress(_:)))
@@ -290,7 +305,10 @@ jobs:
                   return web
               }
 
-              func updateUIView(_ uiView: WKWebView, context: Context) {}
+              func updateUIView(_ uiView: WKWebView, context: Context) {
+                  // Layout değişikliklerinde boyutu güncelle
+                  uiView.setNeedsLayout()
+              }
 
               @MainActor
               final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate {
@@ -448,6 +466,17 @@ jobs:
 
           if (!globalThis.File) globalThis.File = File;
           if (!globalThis.crypto) globalThis.crypto = webcrypto;
+
+          // AbortSignal.timeout polyfill (Node 18'de var ama bazı ortamlarda eksik kalabiliyor)
+          if (typeof AbortSignal.timeout !== 'function') {
+            AbortSignal.timeout = (ms) => {
+              const c = new AbortController();
+              const t = setTimeout(() => c.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), ms);
+              if (t && typeof t.unref === 'function') t.unref();
+              return c.signal;
+            };
+          }
+
           if (!AbortSignal.any) {
             AbortSignal.any = list => {
               const c = new AbortController();
@@ -463,10 +492,16 @@ jobs:
           async function send(url, method, headers, body, signal, mode, hop) {
             const u = new URL(url);
             if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new TypeError('desteklenmeyen adres: ' + u.protocol);
-            signal?.throwIfAborted();
+            signal?.throwIfAborted?.();
             const res = await new Promise((ok, fail) => {
-              const req = (u.protocol === 'https:' ? https : http).request(u, { method, headers, signal }, ok);
-              req.on('error', e => fail(signal?.aborted ? signal.reason : new TypeError('fetch failed', { cause: e })));
+              const opts = { method, headers, signal };
+              const req = (u.protocol === 'https:' ? https : http).request(u, opts, ok);
+              req.on('error', e => fail(signal?.aborted ? (signal.reason || e) : new TypeError('fetch failed', { cause: e })));
+              if (signal) {
+                const onAbort = () => { try { req.destroy(); } catch {} };
+                if (signal.aborted) onAbort();
+                else signal.addEventListener('abort', onAbort, { once: true });
+              }
               req.end(body);
             });
             const status = res.statusCode;
@@ -506,7 +541,8 @@ jobs:
             headers['accept-encoding'] ??= 'gzip, deflate, br';
             headers['user-agent'] ??= 'node';
             headers.accept ??= '*/*';
-            return send(q.url, q.method, headers, body, init.signal ?? (input instanceof Request ? input.signal : undefined), q.redirect, 0);
+            const signal = init.signal ?? (input instanceof Request ? input.signal : undefined);
+            return send(q.url, q.method, headers, body, signal, q.redirect, 0);
           };
           DOSYA_SONU
           cat > ios/node/sqlite.mjs <<'DOSYA_SONU'
@@ -542,6 +578,8 @@ jobs:
                   ENABLE_BITCODE: "NO"
                   TARGETED_DEVICE_FAMILY: "1,2"
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+                  INFOPLIST_KEY_UIStatusBarStyle: UIStatusBarStyleLightContent
+                  INFOPLIST_KEY_UIViewControllerBasedStatusBarAppearance: false
               info:
                 path: Jarvis/Info.plist
                 properties:
@@ -563,6 +601,8 @@ jobs:
                     - UIInterfaceOrientationPortraitUpsideDown
                     - UIInterfaceOrientationLandscapeLeft
                     - UIInterfaceOrientationLandscapeRight
+                  UIStatusBarStyle: UIStatusBarStyleLightContent
+                  UIViewControllerBasedStatusBarAppearance: false
           DOSYA_SONU
 
       - uses: actions/setup-node@v4
