@@ -466,6 +466,20 @@ jobs:
                     if (!s.includes('app.listen(PORT, ')) throw new Error('app.listen bulunamadı');
                     s = s.replace('app.listen(PORT, ', "app.listen(PORT, '127.0.0.1', ");
                   }
+                  if (rel === path.join('server', 'src', 'routellm.ts')) {
+                    // Gemini: araç çağrılarındaki thought_signature geri gönderilmeli,
+                    // aynı sıra numarasıyla gelen paralel çağrılar da ayrılmalı
+                    const degistir = (eski, yeni) => {
+                      if (!s.includes(eski)) throw new Error('routellm.ts yaması uygulanamadı: ' + eski);
+                      s = s.replace(eski, () => yeni);
+                    };
+                    degistir('const i = tc.index ?? 0;',
+                      'let i = tc.index ?? 0; if (calls[i]?.name && tc.function?.name && tc.id !== calls[i].id) i = calls.length;');
+                    degistir("calls[i] ??= { id: '', name: '', args: '' };",
+                      "calls[i] ??= { id: '', name: '', args: '' }; if (tc.extra_content) (calls[i] as any).extra = tc.extra_content;");
+                    degistir('function: { name: c.name, arguments: c.args } })',
+                      'function: { name: c.name, arguments: c.args }, ...((c as any).extra ? { extra_content: (c as any).extra } : {}) })');
+                  }
                   return { contents: s, loader: 'ts' };
                 });
               },
@@ -690,6 +704,38 @@ jobs:
             }
           }
           CSS_SONU
+
+      - name: Haber modunu telefon için hafiflet
+        run: |
+          cat > ios/node/hafiflet.mjs <<'YAMA_SONU'
+          import fs from 'node:fs';
+          const yama = (dosya, eski, yeni) => {
+            const s = fs.readFileSync(dosya, 'utf8');
+            if (!s.includes(eski)) throw new Error('yama uygulanamadı: ' + dosya + ' · ' + eski);
+            fs.writeFileSync(dosya, s.replace(eski, () => yeni));
+          };
+          // Kamera: 1080p/60 yerine 640x480/30
+          yama('web/src/hands/tracker.ts', 'width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60, max: 60 },',
+            'width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30, max: 30 },');
+          const hc = 'web/src/hands/HandControl.tsx';
+          // Yüz algılayıcı ve haber modunda kişi ayırma kapalı
+          yama(hc, 'if (fdBasladi || !lm) return;', 'if (fdBasladi || !lm || /iPhone|iPad/.test(navigator.userAgent)) return;');
+          yama(hc, 'if (!cutout && !segLoading && !news.acilisSurer) {', 'if (!cutout && !segLoading && !news.acilisSurer && !/iPhone|iPad/.test(navigator.userAgent)) {');
+          // El algılama saniyede en çok 12 kez
+          yama(hc, '} else if (lm && video.readyState >= 2 && video.currentTime !== lastVideoT) {',
+            '} else if (lm && video.readyState >= 2 && video.currentTime !== lastVideoT && now - ((lm as any).sonAlgi ?? 0) > 80) {\n        (lm as any).sonAlgi = now;');
+          // Ağır görsel efektler
+          fs.appendFileSync('web/src/hands/news/news.css', `
+          .el-root.haber .el-video { filter: none; opacity: 0.45; }
+          .el-root.haber * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+          .hb-kart::after, .hb-gecis i { display: none; }
+          .hb-kart-foto { filter: none; -webkit-mask-image: none; mask-image: none; }
+          .hb-alt, .hb-tr-kure, .hb-harita .hb-il { filter: none; }
+          `);
+          for (const f of ['web/src/hands/news/newsroom.ts', 'web/src/hands/news/search.ts'])
+            yama(f, 'Math.min(2, window.devicePixelRatio || 1)', '1');
+          YAMA_SONU
+          node ios/node/hafiflet.mjs
 
       - name: Arayüzü derle ve sunucuyu paketle
         run: |
