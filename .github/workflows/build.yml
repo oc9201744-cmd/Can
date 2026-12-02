@@ -217,4 +217,536 @@ jobs:
                   setenv("ACCESS_TOKEN", token, 1)
                   setenv("JARVIS_LOG", logFile.path, 1)
                   setenv("TMPDIR", NSTemporaryDirectory(), 1)
-                  let script =
+                  let script = home.appendingPathComponent("server/src/main.mjs").path
+                  let thread = Thread { NodeRunner.start(withArguments: ["node", "--jitless", script]) }
+                  thread.stackSize = 4 * 1024 * 1024
+                  thread.start()
+              }
+
+              private static func copy(_ from: URL, to: URL) throws {
+                  let fm = FileManager.default
+                  var isDir: ObjCBool = false
+                  guard fm.fileExists(atPath: from.path, isDirectory: &isDir) else {
+                      throw CocoaError(.fileNoSuchFile)
+                  }
+                  if isDir.boolValue {
+                      try fm.createDirectory(at: to, withIntermediateDirectories: true)
+                      for name in try fm.contentsOfDirectory(atPath: from.path) {
+                          try copy(from.appendingPathComponent(name), to: to.appendingPathComponent(name))
+                      }
+                  } else {
+                      if fm.fileExists(atPath: to.path) { try fm.removeItem(at: to) }
+                      try fm.copyItem(at: from, to: to)
+                  }
+              }
+
+              static func isReady() async -> Bool {
+                  var request = URLRequest(url: url.appendingPathComponent("api/time"))
+                  request.timeoutInterval = 2
+                  request.setValue(token, forHTTPHeaderField: "x-jarvis-token")
+                  return await withCheckedContinuation { done in
+                      URLSession.shared.dataTask(with: request) { _, response, _ in
+                          done.resume(returning: (response as? HTTPURLResponse)?.statusCode == 200)
+                      }.resume()
+                  }
+              }
+          }
+          DOSYA_SONU
+          cat > ios/Jarvis/WebView.swift <<'DOSYA_SONU'
+          import SwiftUI
+          import UIKit
+          import WebKit
+
+          struct WebView: UIViewRepresentable {
+              let url: URL
+              let token: String
+              let onError: (String) -> Void
+              let onSettings: () -> Void
+
+              func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+              func makeUIView(context: Context) -> WKWebView {
+                  let config = WKWebViewConfiguration()
+                  config.allowsInlineMediaPlayback = true
+                  config.mediaTypesRequiringUserActionForPlayback = []
+                  config.websiteDataStore = .default()
+                  if #available(iOS 15.4, *) {
+                      config.preferences.isElementFullscreenEnabled = true
+                  }
+
+                  let js = """
+                  (function(){
+                    var m = document.querySelector('meta[name=viewport]');
+                    if (m) {
+                      m.setAttribute('content',
+                        'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover');
+                    }
+                    document.documentElement.style.overflowX = 'hidden';
+                    document.body.style.overflowX = 'hidden';
+                    document.documentElement.style.width = '100%';
+                    document.body.style.width = '100%';
+
+                    var style = document.createElement('style');
+                    style.textContent = `
+                      input, textarea {
+                        color: #e8f6ff !important;
+                        -webkit-text-fill-color: #e8f6ff !important;
+                        caret-color: #4de1ff !important;
+                        opacity: 1 !important;
+                      }
+                      input::placeholder, textarea::placeholder {
+                        color: #8aa4b5 !important;
+                        -webkit-text-fill-color: #8aa4b5 !important;
+                        opacity: 0.85 !important;
+                      }
+                    `;
+                    document.head.appendChild(style);
+                  })();
+                  """
+                  let script = WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+                  config.userContentController.addUserScript(script)
+
+                  let web = WKWebView(frame: .zero, configuration: config)
+                  web.navigationDelegate = context.coordinator
+                  web.uiDelegate = context.coordinator
+                  web.isOpaque = false
+                  web.backgroundColor = .black
+                  web.scrollView.backgroundColor = .black
+
+                  web.scrollView.contentInsetAdjustmentBehavior = .never
+                  web.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
+                  web.scrollView.contentInset = .zero
+                  web.scrollView.scrollIndicatorInsets = .zero
+                  web.scrollView.bounces = true
+                  web.scrollView.alwaysBounceVertical = false
+                  web.scrollView.alwaysBounceHorizontal = false
+                  web.scrollView.showsVerticalScrollIndicator = false
+                  web.scrollView.showsHorizontalScrollIndicator = false
+                  if #available(iOS 11.0, *) {
+                      web.insetsLayoutMarginsFromSafeArea = false
+                  }
+
+                  let press = UILongPressGestureRecognizer(target: context.coordinator,
+                                                           action: #selector(Coordinator.longPress(_:)))
+                  press.numberOfTouchesRequired = 3
+                  press.minimumPressDuration = 1.0
+                  press.delegate = context.coordinator
+                  web.addGestureRecognizer(press)
+
+                  var target = url
+                  if !token.isEmpty, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                      if parts.path.isEmpty { parts.path = "/" }
+                      var allowed = CharacterSet.alphanumerics
+                      allowed.insert(charactersIn: "-._~")
+                      if let encoded = token.addingPercentEncoding(withAllowedCharacters: allowed) {
+                          parts.percentEncodedQuery = "token=" + encoded
+                          target = parts.url ?? url
+                      }
+                  }
+                  web.load(URLRequest(url: target))
+                  return web
+              }
+
+              func updateUIView(_ uiView: WKWebView, context: Context) {
+                  uiView.setNeedsLayout()
+                  uiView.layoutIfNeeded()
+              }
+
+              @MainActor
+              final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate {
+                  let parent: WebView
+                  init(_ parent: WebView) { self.parent = parent }
+
+                  @objc func longPress(_ g: UILongPressGestureRecognizer) {
+                      if g.state == .began { parent.onSettings() }
+                  }
+
+                  func gestureRecognizer(_ a: UIGestureRecognizer,
+                                         shouldRecognizeSimultaneouslyWith b: UIGestureRecognizer) -> Bool { true }
+
+                  func webView(_ webView: WKWebView,
+                               requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                               initiatedByFrame frame: WKFrameInfo,
+                               type: WKMediaCaptureType,
+                               decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+                      decisionHandler(origin.host.lowercased() == parent.url.host?.lowercased() ? .grant : .deny)
+                  }
+
+                  func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                               decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+                      if action.navigationType == .linkActivated, let u = action.request.url,
+                         u.host?.lowercased() != parent.url.host?.lowercased() {
+                          UIApplication.shared.open(u)
+                          decisionHandler(.cancel)
+                          return
+                      }
+                      decisionHandler(.allow)
+                  }
+
+                  func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                               for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+                      if let u = action.request.url { UIApplication.shared.open(u) }
+                      return nil
+                  }
+
+                  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+                               withError error: Error) {
+                      if (error as NSError).code != NSURLErrorCancelled {
+                          parent.onError(error.localizedDescription)
+                      }
+                  }
+
+                  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+                      webView.reload()
+                  }
+
+                  private func present(_ alert: UIAlertController, fallback: @MainActor () -> Void) {
+                      let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+                      var top = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController
+                      while let next = top?.presentedViewController { top = next }
+                      if let top = top { top.present(alert, animated: true) } else { fallback() }
+                  }
+
+                  func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                               initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor () -> Void) {
+                      let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+                      a.addAction(UIAlertAction(title: "Tamam", style: .default) { _ in completionHandler() })
+                      present(a, fallback: completionHandler)
+                  }
+
+                  func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                               initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor (Bool) -> Void) {
+                      let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+                      a.addAction(UIAlertAction(title: "Vazgeç", style: .cancel) { _ in completionHandler(false) })
+                      a.addAction(UIAlertAction(title: "Tamam", style: .default) { _ in completionHandler(true) })
+                      present(a, fallback: { completionHandler(false) })
+                  }
+
+                  func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
+                               defaultText: String?, initiatedByFrame frame: WKFrameInfo,
+                               completionHandler: @escaping @MainActor (String?) -> Void) {
+                      let a = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+                      a.addTextField { $0.text = defaultText }
+                      a.addAction(UIAlertAction(title: "Vazgeç", style: .cancel) { _ in completionHandler(nil) })
+                      a.addAction(UIAlertAction(title: "Tamam", style: .default) { [weak a] _ in
+                          completionHandler(a?.textFields?.first?.text)
+                      })
+                      present(a, fallback: { completionHandler(nil) })
+                  }
+              }
+          }
+          DOSYA_SONU
+          cat > ios/node/build.mjs <<'DOSYA_SONU'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { createRequire } from 'node:module';
+
+          const root = process.cwd();
+          const esbuild = createRequire(path.join(root, 'server/package.json'))('esbuild');
+          const out = path.join(root, 'ios/nodejs-project');
+          fs.rmSync(out, { recursive: true, force: true });
+
+          await esbuild.build({
+            entryPoints: ['ios/node/entry.mjs'],
+            outfile: path.join(out, 'server/src/main.mjs'),
+            bundle: true, platform: 'node', format: 'esm', target: 'node18',
+            nodePaths: [path.join(root, 'server/node_modules')],
+            banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url); const __mu = p => new URL('../../' + p, import.meta.url).href;" },
+            plugins: [{
+              name: 'ios',
+              setup(b) {
+                b.onResolve({ filter: /^node:sqlite$/ }, () => ({ path: path.join(root, 'ios/node/sqlite.mjs') }));
+                b.onLoad({ filter: /\.ts$/ }, a => {
+                  const rel = path.relative(root, a.path);
+                  if (rel.includes('node_modules')) return;
+                  let s = fs.readFileSync(a.path, 'utf8').replaceAll('import.meta.url', `__mu(${JSON.stringify(rel)})`);
+                  if (rel === path.join('server', 'src', 'index.ts')) {
+                    if (!s.includes('app.listen(PORT, ')) throw new Error('app.listen bulunamadı');
+                    s = s.replace('app.listen(PORT, ', "app.listen(PORT, '127.0.0.1', ");
+                  }
+                  return { contents: s, loader: 'ts' };
+                });
+              },
+            }],
+          });
+
+          for (const p of ['server/config', 'server/prompts', 'scenes', 'docs', 'web/dist']) {
+            if (fs.existsSync(p)) fs.cpSync(p, path.join(out, p), { recursive: true });
+          }
+          fs.writeFileSync(path.join(out, 'server/package.json'), '{"type":"module"}');
+          DOSYA_SONU
+          cat > ios/node/entry.mjs <<'DOSYA_SONU'
+          import './polyfill.mjs';
+          import '../../server/src/index.ts';
+          DOSYA_SONU
+          cat > ios/node/polyfill.mjs <<'DOSYA_SONU'
+          import fs from 'node:fs';
+          import http from 'node:http';
+          import https from 'node:https';
+          import zlib from 'node:zlib';
+          import { Readable } from 'node:stream';
+          import { File } from 'node:buffer';
+          import { webcrypto } from 'node:crypto';
+          import { format } from 'node:util';
+
+          const LOG = process.env.JARVIS_LOG;
+          if (LOG) {
+            for (const k of ['log', 'info', 'warn', 'error']) {
+              console[k] = (...a) => { try { fs.appendFileSync(LOG, format(...a) + '\n'); } catch {} };
+            }
+          }
+          const report = e => { if (!/WebAssembly/.test(String(e))) console.error('HATA', e); };
+          process.on('uncaughtException', report);
+          process.on('unhandledRejection', report);
+
+          if (!globalThis.File) globalThis.File = File;
+          if (!globalThis.crypto) globalThis.crypto = webcrypto;
+
+          if (typeof AbortSignal.timeout !== 'function') {
+            AbortSignal.timeout = (ms) => {
+              const c = new AbortController();
+              const t = setTimeout(() => c.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), ms);
+              if (t && typeof t.unref === 'function') t.unref();
+              return c.signal;
+            };
+          }
+
+          if (!AbortSignal.any) {
+            AbortSignal.any = list => {
+              const c = new AbortController();
+              for (const s of list) {
+                if (s.aborted) { c.abort(s.reason); break; }
+                s.addEventListener('abort', () => c.abort(s.reason), { once: true, signal: c.signal });
+              }
+              return c.signal;
+            };
+          }
+
+          async function send(url, method, headers, body, signal, mode, hop) {
+            const u = new URL(url);
+            if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new TypeError('desteklenmeyen adres: ' + u.protocol);
+            signal?.throwIfAborted?.();
+            const res = await new Promise((ok, fail) => {
+              const opts = { method, headers, signal };
+              const req = (u.protocol === 'https:' ? https : http).request(u, opts, ok);
+              req.on('error', e => fail(signal?.aborted ? (signal.reason || e) : new TypeError('fetch failed', { cause: e })));
+              if (signal) {
+                const onAbort = () => { try { req.destroy(); } catch {} };
+                if (signal.aborted) onAbort();
+                else signal.addEventListener('abort', onAbort, { once: true });
+              }
+              req.end(body);
+            });
+            const status = res.statusCode;
+            if ([301, 302, 303, 307, 308].includes(status) && res.headers.location && mode !== 'manual') {
+              res.resume();
+              if (mode === 'error' || hop >= 20) throw new TypeError('fetch failed: yönlendirme');
+              const next = new URL(res.headers.location, u);
+              const h = { ...headers };
+              if (next.origin !== u.origin) { delete h.authorization; delete h.cookie; delete h['x-api-key']; delete h['x-goog-api-key']; }
+              delete h.host;
+              if (status === 303 || ((status === 301 || status === 302) && method === 'POST')) {
+                method = 'GET'; body = undefined; delete h['content-length']; delete h['content-type'];
+              }
+              return send(next.href, method, h, body, signal, mode, hop + 1);
+            }
+            const out = new Headers();
+            for (let i = 0; i < res.rawHeaders.length; i += 2) out.append(res.rawHeaders[i], res.rawHeaders[i + 1]);
+            let stream = res;
+            const enc = res.headers['content-encoding'];
+            const empty = method === 'HEAD' || [204, 205, 304].includes(status);
+            if (!empty && ['gzip', 'br', 'deflate'].includes(enc)) {
+              const z = enc === 'br' ? zlib.createBrotliDecompress() : zlib.createUnzip();
+              res.on('error', e => z.destroy(e));
+              stream = res.pipe(z);
+            }
+            if (empty) res.resume();
+            const r = new Response(empty ? null : Readable.toWeb(stream), { status, headers: out });
+            Object.defineProperty(r, 'url', { value: u.href });
+            return r;
+          }
+
+          globalThis.fetch = async (input, init = {}) => {
+            const q = new Request(input, init);
+            const headers = Object.fromEntries(q.headers);
+            const body = q.body ? Buffer.from(await q.arrayBuffer()) : undefined;
+            if (body) headers['content-length'] = String(body.length);
+            headers['accept-encoding'] ??= 'gzip, deflate, br';
+            headers['user-agent'] ??= 'node';
+            headers.accept ??= '*/*';
+            const signal = init.signal ?? (input instanceof Request ? input.signal : undefined);
+            return send(q.url, q.method, headers, body, signal, q.redirect, 0);
+          };
+          DOSYA_SONU
+          cat > ios/node/sqlite.mjs <<'DOSYA_SONU'
+          export class DatabaseSync {
+            constructor() { throw new Error('SMS izleme iPhone sürümünde desteklenmiyor'); }
+          }
+          DOSYA_SONU
+          cat > ios/project.yml <<'DOSYA_SONU'
+          name: Jarvis
+          options:
+            bundleIdPrefix: com.halilozat
+            deploymentTarget:
+              iOS: "15.0"
+          targets:
+            Jarvis:
+              type: application
+              platform: iOS
+              sources:
+                - path: Jarvis
+                - path: nodejs-project
+                  type: folder
+                  buildPhase: resources
+              dependencies:
+                - framework: Frameworks/NodeMobile.xcframework
+                  embed: true
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: com.halilozat.jarvis
+                  MARKETING_VERSION: "1.0"
+                  CURRENT_PROJECT_VERSION: "1"
+                  SWIFT_VERSION: "5.0"
+                  SWIFT_OBJC_BRIDGING_HEADER: Jarvis/Jarvis-Bridging-Header.h
+                  ENABLE_BITCODE: "NO"
+                  TARGETED_DEVICE_FAMILY: "1,2"
+                  ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+                  INFOPLIST_KEY_UIStatusBarStyle: UIStatusBarStyleLightContent
+                  INFOPLIST_KEY_UIViewControllerBasedStatusBarAppearance: false
+              info:
+                path: Jarvis/Info.plist
+                properties:
+                  CFBundleDisplayName: Jarvis
+                  CFBundleShortVersionString: $(MARKETING_VERSION)
+                  CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+                  UILaunchScreen: {}
+                  NSMicrophoneUsageDescription: Jarvis ile sesli konuşmak için mikrofon gerekir.
+                  NSCameraUsageDescription: Kamera ve el hareketi özellikleri için kamera gerekir.
+                  NSSpeechRecognitionUsageDescription: Söylediklerinizi yazıya çevirmek için ses tanıma gerekir.
+                  NSAppTransportSecurity:
+                    NSAllowsLocalNetworking: true
+                  UISupportedInterfaceOrientations:
+                    - UIInterfaceOrientationPortrait
+                    - UIInterfaceOrientationLandscapeLeft
+                    - UIInterfaceOrientationLandscapeRight
+                  UISupportedInterfaceOrientations~ipad:
+                    - UIInterfaceOrientationPortrait
+                    - UIInterfaceOrientationPortraitUpsideDown
+                    - UIInterfaceOrientationLandscapeLeft
+                    - UIInterfaceOrientationLandscapeRight
+                  UIStatusBarStyle: UIStatusBarStyleLightContent
+                  UIViewControllerBasedStatusBarAppearance: false
+          DOSYA_SONU
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Arayüzü derle ve sunucuyu paketle
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+          npm --prefix server ci
+          npm --prefix server install --no-save esbuild@0.25
+          node ios/node/build.mjs
+
+          # CSS düzeltmeleri (güvenli echo yöntemi)
+          CSS=$(find web/dist -name "*.css" | head -1)
+          if [ -n "$CSS" ]; then
+            echo "CSS patch uygulanıyor: $CSS"
+
+            echo '' >> "$CSS"
+            echo '/* iOS BUILD FIX - Core */' >> "$CSS"
+            echo '@media (max-aspect-ratio: 1/1) {' >> "$CSS"
+            echo '  .stage { grid-template-columns: 1fr !important; grid-template-areas: "focus" "caption" !important; padding-left: 12px !important; padding-right: 12px !important; }' >> "$CSS"
+            echo '  .focus { display: flex !important; flex-direction: column !important; align-items: center !important; justify-content: center !important; }' >> "$CSS"
+            echo '  .core-wrap { width: 100% !important; display: flex !important; align-items: center !important; justify-content: center !important; margin: 0 auto !important; }' >> "$CSS"
+            echo '  .core-canvas { width: min(88vw, 44dvh) !important; height: min(88vw, 44dvh) !important; max-width: 100% !important; margin: 0 auto !important; display: block !important; }' >> "$CSS"
+            echo '  .dash-col, .left, .right { display: none !important; }' >> "$CSS"
+            echo '}' >> "$CSS"
+
+            echo '/* iOS BUILD FIX - Bottom */' >> "$CSS"
+            echo '@media (max-aspect-ratio: 1/1) {' >> "$CSS"
+            echo '  .caption { min-height: 70px !important; padding: 0 8px !important; }' >> "$CSS"
+            echo '  .cta, .chips { display: flex !important; flex-wrap: wrap !important; justify-content: center !important; align-items: center !important; gap: 8px !important; width: 100% !important; }' >> "$CSS"
+            echo '  .chips button { flex: 0 1 auto !important; max-width: 48% !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; font-size: 13.5px !important; padding: 10px 14px !important; }' >> "$CSS"
+            echo '  .dock { padding: 8px 14px max(14px, env(safe-area-inset-bottom)) !important; gap: 8px !important; }' >> "$CSS"
+            echo '  .ask { flex: 1 1 auto !important; min-width: 0 !important; }' >> "$CSS"
+            echo '}' >> "$CSS"
+
+            echo '/* iOS BUILD FIX - Input */' >> "$CSS"
+            echo 'input, textarea { color: #e8f6ff !important; -webkit-text-fill-color: #e8f6ff !important; caret-color: #4de1ff !important; }' >> "$CSS"
+            echo 'input::placeholder, textarea::placeholder { color: #8aa4b5 !important; -webkit-text-fill-color: #8aa4b5 !important; }' >> "$CSS"
+            echo '.ask input { height: 46px !important; font-size: 16px !important; color: #e8f6ff !important; -webkit-text-fill-color: #e8f6ff !important; caret-color: #4de1ff !important; opacity: 1 !important; }' >> "$CSS"
+
+            echo "CSS patch tamamlandı"
+          else
+            echo "CSS dosyası bulunamadı"
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+
+      - name: Sunucuyu Node 18 ile dene (JIT kapalı, telefondaki gibi)
+        run: |
+          cp -R ios/nodejs-project "$RUNNER_TEMP/deneme"
+          cd "$RUNNER_TEMP/deneme"
+          PORT=8787 ACCESS_TOKEN=deneme node --jitless server/src/main.mjs > sunucu.log 2>&1 &
+          PID=$!
+          ok=0
+          for i in $(seq 1 60); do
+            if curl -fs -H 'x-jarvis-token: deneme' http://127.0.0.1:8787/api/time; then ok=1; break; fi
+            sleep 1
+          done
+          sleep 10
+          curl -fs http://127.0.0.1:8787/ > /dev/null || ok=0
+          kill -0 $PID || ok=0
+          cat sunucu.log
+          kill $PID || true
+          test $ok = 1
+
+      - name: nodejs-mobile indir
+        run: |
+          curl -fsSL -o node.zip https://github.com/capawesome-team/nodejs-mobile/releases/download/v18.20.4-capawesome.3/nodejs-mobile-v18.20.4-capawesome.3-ios.zip
+          unzip -q node.zip -d nodemobile
+          FW=$(find nodemobile -type d -name NodeMobile.xcframework | head -1)
+          test -n "$FW"
+          mkdir -p ios/Frameworks
+          cp -R "$FW" ios/Frameworks/
+
+      - name: XcodeGen kur
+        run: brew install xcodegen
+
+      - name: Uygulama ikonunu hazırla
+        run: |
+          SET=ios/Jarvis/Assets.xcassets/AppIcon.appiconset
+          mkdir -p "$SET"
+          sips -z 1024 1024 web/public/icon-512.png --out "$SET/icon.png"
+          echo '{"info":{"author":"xcode","version":1}}' > ios/Jarvis/Assets.xcassets/Contents.json
+          cat > "$SET/Contents.json" <<'JSON'
+          {"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
+          JSON
+
+      - name: Xcode projesini oluştur
+        run: cd ios && xcodegen generate
+
+      - name: Derle (imzasız)
+        run: |
+          xcodebuild -project ios/Jarvis.xcodeproj -scheme Jarvis \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: IPA paketle
+        run: |
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/Jarvis.app out/Payload/
+          cd out && zip -qry Jarvis-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jarvis-unsigned-ipa
+          path: out/Jarvis-unsigned.ipa
+          if-no-files-found: error
