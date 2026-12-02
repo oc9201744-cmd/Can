@@ -15,7 +15,14 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - name: Jarvis kaynak kodunu al
+        uses: actions/checkout@v4
+        with:
+          repository: halilozat/jarvis
+          ref: main
+
+      - name: Kaynak dosyaları kontrol et
+        run: ls web/package-lock.json server/package-lock.json server/src/index.ts
 
       - name: Proje dosyalarını oluştur
         run: |
