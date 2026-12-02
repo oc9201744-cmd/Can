@@ -52,59 +52,56 @@ jobs:
               @State private var waiting = Server.crashedLastTime
 
               var body: some View {
-                  GeometryReader { geo in
-                      ZStack {
-                          Color.black.ignoresSafeArea(.all)
+                  ZStack {
+                      Color.black.ignoresSafeArea(.container, edges: .all)
 
-                          if ready {
-                              WebView(url: Server.url, token: Server.token,
-                                      onError: { status = $0; showLog = true; readLog() },
-                                      onSettings: { showLog = true; readLog() })
-                                  .id(reloadID)
-                                  .frame(width: geo.size.width, height: geo.size.height)
-                                  .ignoresSafeArea(.all)
-                          }
-
-                          if !ready || showLog {
-                              VStack(spacing: 12) {
-                                  Text(status)
-                                      .font(.headline)
-                                      .foregroundColor(.white)
-                                  ScrollView {
-                                      Text(log)
-                                          .font(.system(size: 11, design: .monospaced))
-                                          .foregroundColor(.white)
-                                          .frame(maxWidth: .infinity, alignment: .leading)
-                                  }
-                                  if waiting {
-                                      Button("Tekrar başlat") {
-                                          waiting = false
-                                          status = "Jarvis başlatılıyor…"
-                                          log = ""
-                                          Task { await boot() }
-                                      }
-                                      .buttonStyle(.borderedProminent)
-                                  }
-                                  if ready {
-                                      Button("Yeniden yükle") { reloadID = UUID(); showLog = false }
-                                      Button("Kapat") { showLog = false }
-                                  }
-                              }
-                              .padding()
-                              .frame(maxWidth: .infinity, maxHeight: .infinity)
-                              .background(Color.black.ignoresSafeArea(.all))
-                          }
+                      if ready {
+                          WebView(url: Server.url, token: Server.token,
+                                  onError: { status = $0; showLog = true; readLog() },
+                                  onSettings: { showLog = true; readLog() })
+                              .id(reloadID)
+                              .ignoresSafeArea(.container, edges: .all)
                       }
-                      .ignoresSafeArea(.all)
-                      .statusBarHidden(false)
-                      .task {
-                          if waiting {
-                              status = "Önceki açılışta Jarvis kapandı"
-                              let text = (try? String(contentsOf: Server.logFile, encoding: .utf8)) ?? ""
-                              log = text.isEmpty ? "(günlük boş)" : String(text.suffix(6000))
-                          } else {
-                              await boot()
+
+                      if !ready || showLog {
+                          VStack(spacing: 12) {
+                              Text(status)
+                                  .font(.headline)
+                                  .foregroundColor(.white)
+                              ScrollView {
+                                  Text(log)
+                                      .font(.system(size: 11, design: .monospaced))
+                                      .foregroundColor(.white)
+                                      .frame(maxWidth: .infinity, alignment: .leading)
+                              }
+                              if waiting {
+                                  Button("Tekrar başlat") {
+                                      waiting = false
+                                      status = "Jarvis başlatılıyor…"
+                                      log = ""
+                                      Task { await boot() }
+                                  }
+                                  .buttonStyle(.borderedProminent)
+                              }
+                              if ready {
+                                  Button("Yeniden yükle") { reloadID = UUID(); showLog = false }
+                                  Button("Kapat") { showLog = false }
+                              }
                           }
+                          .padding()
+                          .frame(maxWidth: .infinity, maxHeight: .infinity)
+                          .background(Color.black.ignoresSafeArea(.container, edges: .all))
+                      }
+                  }
+                  .ignoresSafeArea(.container, edges: .all)
+                  .statusBarHidden(false)
+                  .task {
+                      if waiting {
+                          status = "Önceki açılışta Jarvis kapandı"
+                          let text = (try? String(contentsOf: Server.logFile, encoding: .utf8)) ?? ""
+                          log = text.isEmpty ? "(günlük boş)" : String(text.suffix(6000))
+                      } else {
+                          await boot()
                       }
                   }
               }
@@ -274,38 +271,6 @@ jobs:
                       config.preferences.isElementFullscreenEnabled = true
                   }
 
-                  let js = """
-                  (function(){
-                    var m = document.querySelector('meta[name=viewport]');
-                    if (m) {
-                      m.setAttribute('content',
-                        'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover');
-                    }
-                    document.documentElement.style.overflowX = 'hidden';
-                    document.body.style.overflowX = 'hidden';
-                    document.documentElement.style.width = '100%';
-                    document.body.style.width = '100%';
-
-                    var style = document.createElement('style');
-                    style.textContent = `
-                      input, textarea {
-                        color: #e8f6ff !important;
-                        -webkit-text-fill-color: #e8f6ff !important;
-                        caret-color: #4de1ff !important;
-                        opacity: 1 !important;
-                      }
-                      input::placeholder, textarea::placeholder {
-                        color: #8aa4b5 !important;
-                        -webkit-text-fill-color: #8aa4b5 !important;
-                        opacity: 0.85 !important;
-                      }
-                    `;
-                    document.head.appendChild(style);
-                  })();
-                  """
-                  let script = WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
-                  config.userContentController.addUserScript(script)
-
                   let web = WKWebView(frame: .zero, configuration: config)
                   web.navigationDelegate = context.coordinator
                   web.uiDelegate = context.coordinator
@@ -313,18 +278,16 @@ jobs:
                   web.backgroundColor = .black
                   web.scrollView.backgroundColor = .black
 
+                  // Web içeriğinin cihazın gerçek safe-area değerlerini görmesini sağlıyoruz
                   web.scrollView.contentInsetAdjustmentBehavior = .never
                   web.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
                   web.scrollView.contentInset = .zero
                   web.scrollView.scrollIndicatorInsets = .zero
-                  web.scrollView.bounces = true
+                  web.scrollView.bounces = false
+                  web.scrollView.isScrollEnabled = false
                   web.scrollView.alwaysBounceVertical = false
-                  web.scrollView.alwaysBounceHorizontal = false
                   web.scrollView.showsVerticalScrollIndicator = false
                   web.scrollView.showsHorizontalScrollIndicator = false
-                  if #available(iOS 11.0, *) {
-                      web.insetsLayoutMarginsFromSafeArea = false
-                  }
 
                   let press = UILongPressGestureRecognizer(target: context.coordinator,
                                                            action: #selector(Coordinator.longPress(_:)))
@@ -349,7 +312,6 @@ jobs:
 
               func updateUIView(_ uiView: WKWebView, context: Context) {
                   uiView.setNeedsLayout()
-                  uiView.layoutIfNeeded()
               }
 
               @MainActor
@@ -642,6 +604,22 @@ jobs:
         with:
           node-version: 22
 
+      - name: iPhone ekran düzenini düzelt
+        run: |
+          cat >> web/src/styles.css <<'CSS_SONU'
+
+          /* iPhone düzeni */
+          .app { grid-template-columns: minmax(0, 1fr); width: 100%; }
+          .app > * { min-width: 0; max-width: 100%; }
+          @media (max-width: 600px) {
+            .app .dock { flex-wrap: wrap; justify-content: center; gap: 8px; padding: 8px 10px 6px; }
+            .app .dock .ask { order: -1; flex: 1 0 100%; min-width: 0; }
+            .app .dock .ask input { width: 100%; font-size: 16px; }
+            .app .dock .icon-btn { flex: none; width: 40px; height: 40px; }
+            .app .dock .mic { flex: none; }
+          }
+          CSS_SONU
+
       - name: Arayüzü derle ve sunucuyu paketle
         run: |
           npm --prefix web ci
@@ -649,40 +627,6 @@ jobs:
           npm --prefix server ci
           npm --prefix server install --no-save esbuild@0.25
           node ios/node/build.mjs
-
-          # CSS düzeltmeleri (güvenli echo yöntemi)
-          CSS=$(find web/dist -name "*.css" | head -1)
-          if [ -n "$CSS" ]; then
-            echo "CSS patch uygulanıyor: $CSS"
-
-            echo '' >> "$CSS"
-            echo '/* iOS BUILD FIX - Core */' >> "$CSS"
-            echo '@media (max-aspect-ratio: 1/1) {' >> "$CSS"
-            echo '  .stage { grid-template-columns: 1fr !important; grid-template-areas: "focus" "caption" !important; padding-left: 12px !important; padding-right: 12px !important; }' >> "$CSS"
-            echo '  .focus { display: flex !important; flex-direction: column !important; align-items: center !important; justify-content: center !important; }' >> "$CSS"
-            echo '  .core-wrap { width: 100% !important; display: flex !important; align-items: center !important; justify-content: center !important; margin: 0 auto !important; }' >> "$CSS"
-            echo '  .core-canvas { width: min(88vw, 44dvh) !important; height: min(88vw, 44dvh) !important; max-width: 100% !important; margin: 0 auto !important; display: block !important; }' >> "$CSS"
-            echo '  .dash-col, .left, .right { display: none !important; }' >> "$CSS"
-            echo '}' >> "$CSS"
-
-            echo '/* iOS BUILD FIX - Bottom */' >> "$CSS"
-            echo '@media (max-aspect-ratio: 1/1) {' >> "$CSS"
-            echo '  .caption { min-height: 70px !important; padding: 0 8px !important; }' >> "$CSS"
-            echo '  .cta, .chips { display: flex !important; flex-wrap: wrap !important; justify-content: center !important; align-items: center !important; gap: 8px !important; width: 100% !important; }' >> "$CSS"
-            echo '  .chips button { flex: 0 1 auto !important; max-width: 48% !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; font-size: 13.5px !important; padding: 10px 14px !important; }' >> "$CSS"
-            echo '  .dock { padding: 8px 14px max(14px, env(safe-area-inset-bottom)) !important; gap: 8px !important; }' >> "$CSS"
-            echo '  .ask { flex: 1 1 auto !important; min-width: 0 !important; }' >> "$CSS"
-            echo '}' >> "$CSS"
-
-            echo '/* iOS BUILD FIX - Input */' >> "$CSS"
-            echo 'input, textarea { color: #e8f6ff !important; -webkit-text-fill-color: #e8f6ff !important; caret-color: #4de1ff !important; }' >> "$CSS"
-            echo 'input::placeholder, textarea::placeholder { color: #8aa4b5 !important; -webkit-text-fill-color: #8aa4b5 !important; }' >> "$CSS"
-            echo '.ask input { height: 46px !important; font-size: 16px !important; color: #e8f6ff !important; -webkit-text-fill-color: #e8f6ff !important; caret-color: #4de1ff !important; opacity: 1 !important; }' >> "$CSS"
-
-            echo "CSS patch tamamlandı"
-          else
-            echo "CSS dosyası bulunamadı"
-          fi
 
       - uses: actions/setup-node@v4
         with:
