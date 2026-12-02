@@ -39,7 +39,6 @@ jobs:
                   WindowGroup {
                       RootView()
                           .preferredColorScheme(.dark)
-                          .statusBar(hidden: false)
                   }
               }
           }
@@ -265,7 +264,7 @@ jobs:
                   config.allowsInlineMediaPlayback = true
                   config.mediaTypesRequiringUserActionForPlayback = []
                   config.websiteDataStore = .default()
-                  if #available(iOS 15.0, *) {
+                  if #available(iOS 15.4, *) {
                       config.preferences.isElementFullscreenEnabled = true
                   }
 
@@ -279,9 +278,6 @@ jobs:
                   web.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
                   web.scrollView.contentInset = .zero
                   web.scrollView.scrollIndicatorInsets = .zero
-                  if #available(iOS 11.0, *) {
-                      web.scrollView.contentInsetAdjustmentBehavior = .never
-                  }
 
                   let press = UILongPressGestureRecognizer(target: context.coordinator,
                                                            action: #selector(Coordinator.longPress(_:)))
@@ -306,7 +302,6 @@ jobs:
               }
 
               func updateUIView(_ uiView: WKWebView, context: Context) {
-                  // Layout değişikliklerinde boyutu güncelle
                   uiView.setNeedsLayout()
               }
 
@@ -467,7 +462,7 @@ jobs:
           if (!globalThis.File) globalThis.File = File;
           if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
-          // AbortSignal.timeout polyfill (Node 18'de var ama bazı ortamlarda eksik kalabiliyor)
+          // AbortSignal.timeout polyfill
           if (typeof AbortSignal.timeout !== 'function') {
             AbortSignal.timeout = (ms) => {
               const c = new AbortController();
