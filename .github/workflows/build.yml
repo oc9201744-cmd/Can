@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-14
     timeout-minutes: 45
     steps:
       - name: Jarvis kaynak kodunu al
@@ -52,43 +52,49 @@ jobs:
               @State private var waiting = Server.crashedLastTime
 
               var body: some View {
-                  GeometryReader { geo in
-                      ZStack {
-                          Color.black.ignoresSafeArea()
-                          if ready {
-                              WebView(url: Server.url, token: Server.token,
-                                      onError: { status = $0; showLog = true; readLog() },
-                                      onSettings: { showLog = true; readLog() })
-                                  .id(reloadID)
-                                  .frame(width: geo.size.width, height: geo.size.height)
-                                  .ignoresSafeArea(.all)
-                          }
-                          if !ready || showLog {
-                              VStack(spacing: 12) {
-                                  Text(status).font(.headline)
-                                  ScrollView {
-                                      Text(log).font(.system(size: 11, design: .monospaced))
-                                          .frame(maxWidth: .infinity, alignment: .leading)
-                                  }
-                                  if waiting {
-                                      Button("Tekrar başlat") {
-                                          waiting = false
-                                          status = "Jarvis başlatılıyor…"
-                                          log = ""
-                                          Task { await boot() }
-                                      }
-                                  }
-                                  if ready {
-                                      Button("Yeniden yükle") { reloadID = UUID(); showLog = false }
-                                      Button("Kapat") { showLog = false }
-                                  }
+                  ZStack {
+                      Color.black.ignoresSafeArea(.all)
+
+                      if ready {
+                          WebView(url: Server.url, token: Server.token,
+                                  onError: { status = $0; showLog = true; readLog() },
+                                  onSettings: { showLog = true; readLog() })
+                              .id(reloadID)
+                              .ignoresSafeArea(.all)
+                      }
+
+                      if !ready || showLog {
+                          VStack(spacing: 12) {
+                              Text(status)
+                                  .font(.headline)
+                                  .foregroundColor(.white)
+                              ScrollView {
+                                  Text(log)
+                                      .font(.system(size: 11, design: .monospaced))
+                                      .foregroundColor(.white)
+                                      .frame(maxWidth: .infinity, alignment: .leading)
                               }
-                              .padding()
-                              .frame(maxWidth: .infinity, maxHeight: .infinity)
-                              .background(Color.black.ignoresSafeArea())
+                              if waiting {
+                                  Button("Tekrar başlat") {
+                                      waiting = false
+                                      status = "Jarvis başlatılıyor…"
+                                      log = ""
+                                      Task { await boot() }
+                                  }
+                                  .buttonStyle(.borderedProminent)
+                              }
+                              if ready {
+                                  Button("Yeniden yükle") { reloadID = UUID(); showLog = false }
+                                  Button("Kapat") { showLog = false }
+                              }
                           }
+                          .padding()
+                          .frame(maxWidth: .infinity, maxHeight: .infinity)
+                          .background(Color.black.ignoresSafeArea(.all))
                       }
                   }
+                  .ignoresSafeArea(.all)
+                  .statusBarHidden(false)
                   .task {
                       if waiting {
                           status = "Önceki açılışta Jarvis kapandı"
@@ -112,7 +118,10 @@ jobs:
                           break
                       }
                       tries += 1
-                      if tries > 20 { status = "Sunucu henüz yanıt vermiyor"; readLog() }
+                      if tries > 20 {
+                          status = "Sunucu henüz yanıt vermiyor"
+                          readLog()
+                      }
                       try? await Task.sleep(nanoseconds: 1_000_000_000)
                   }
               }
@@ -141,14 +150,12 @@ jobs:
 
           @implementation NodeRunner
           + (void)startWithArguments:(NSArray<NSString *> *)arguments {
-              // Node'un çökme mesajları da günlüğe yazılsın
               const char *log = getenv("JARVIS_LOG");
               int fd = log ? open(log, O_WRONLY | O_APPEND | O_CREAT, 0644) : -1;
               if (fd >= 0) {
                   dup2(fd, STDOUT_FILENO);
                   dup2(fd, STDERR_FILENO);
               }
-              // libuv argümanların bellekte bitişik durmasını ister
               size_t size = 0;
               for (NSString *a in arguments) size += strlen(a.UTF8String) + 1;
               char *buffer = calloc(size, 1);
@@ -175,10 +182,8 @@ jobs:
                       .appendingPathComponent("jarvis")
               }
               static var logFile: URL { home.appendingPathComponent("jarvis.log") }
-
               static var oldLogFile: URL { home.appendingPathComponent("onceki.log") }
 
-              // Önceki açılış sunucu hazır olmadan bittiyse true
               static var crashedLastTime: Bool { UserDefaults.standard.bool(forKey: "booting") }
               static func markReady() { UserDefaults.standard.set(false, forKey: "booting") }
 
@@ -191,7 +196,6 @@ jobs:
 
               private static var started = false
 
-              // Node bir uygulama ömründe yalnızca bir kez başlatılabilir
               static func start() {
                   if started { return }
                   started = true
@@ -216,7 +220,6 @@ jobs:
                   thread.start()
               }
 
-              // Kodun üzerine yazar, server/data içindeki kullanıcı verisine dokunmaz
               private static func copy(_ from: URL, to: URL) throws {
                   let fm = FileManager.default
                   var isDir: ObjCBool = false
@@ -274,10 +277,16 @@ jobs:
                   web.isOpaque = false
                   web.backgroundColor = .black
                   web.scrollView.backgroundColor = .black
+
+                  // Web içeriğinin cihazın gerçek safe-area değerlerini görmesini sağlıyoruz
                   web.scrollView.contentInsetAdjustmentBehavior = .never
                   web.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
                   web.scrollView.contentInset = .zero
                   web.scrollView.scrollIndicatorInsets = .zero
+                  web.scrollView.bounces = true
+                  web.scrollView.alwaysBounceVertical = false
+                  web.scrollView.showsVerticalScrollIndicator = false
+                  web.scrollView.showsHorizontalScrollIndicator = false
 
                   let press = UILongPressGestureRecognizer(target: context.coordinator,
                                                            action: #selector(Coordinator.longPress(_:)))
@@ -286,7 +295,6 @@ jobs:
                   press.delegate = context.coordinator
                   web.addGestureRecognizer(press)
 
-                  // Web arayüzü ?token=... değerini bir kez okuyup saklar
                   var target = url
                   if !token.isEmpty, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
                       if parts.path.isEmpty { parts.path = "/" }
@@ -317,7 +325,6 @@ jobs:
                   func gestureRecognizer(_ a: UIGestureRecognizer,
                                          shouldRecognizeSimultaneouslyWith b: UIGestureRecognizer) -> Bool { true }
 
-                  // Mikrofon/kamera izni yalnızca ayarlanan Jarvis sunucusuna verilir
                   func webView(_ webView: WKWebView,
                                requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                                initiatedByFrame frame: WKFrameInfo,
@@ -326,7 +333,6 @@ jobs:
                       decisionHandler(origin.host.lowercased() == parent.url.host?.lowercased() ? .grant : .deny)
                   }
 
-                  // Başka sitelere giden bağlantılar Safari'de açılır
                   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                                decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
                       if action.navigationType == .linkActivated, let u = action.request.url,
@@ -355,7 +361,6 @@ jobs:
                       webView.reload()
                   }
 
-                  // JavaScript alert / confirm / prompt pencereleri
                   private func present(_ alert: UIAlertController, fallback: @MainActor () -> Void) {
                       let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
                       var top = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController
@@ -393,7 +398,6 @@ jobs:
           }
           DOSYA_SONU
           cat > ios/node/build.mjs <<'DOSYA_SONU'
-          // Sunucuyu telefonda çalışacak tek dosyaya paketler (depo kökünden çalıştırılır)
           import fs from 'node:fs';
           import path from 'node:path';
           import { createRequire } from 'node:module';
@@ -413,7 +417,6 @@ jobs:
               name: 'ios',
               setup(b) {
                 b.onResolve({ filter: /^node:sqlite$/ }, () => ({ path: path.join(root, 'ios/node/sqlite.mjs') }));
-                // Her dosya kendi özgün konumuna göre yol hesaplamaya devam etsin
                 b.onLoad({ filter: /\.ts$/ }, a => {
                   const rel = path.relative(root, a.path);
                   if (rel.includes('node_modules')) return;
@@ -429,7 +432,7 @@ jobs:
           });
 
           for (const p of ['server/config', 'server/prompts', 'scenes', 'docs', 'web/dist']) {
-            if (fs.existsSync(p)) fs.cpSync(p, path.join(out, p), { recursive: true });
+            if (fs.existsSync((p)) fs.cpSync(p, path.join(out, p), { recursive: true });
           }
           fs.writeFileSync(path.join(out, 'server/package.json'), '{"type":"module"}');
           DOSYA_SONU
@@ -438,7 +441,6 @@ jobs:
           import '../../server/src/index.ts';
           DOSYA_SONU
           cat > ios/node/polyfill.mjs <<'DOSYA_SONU'
-          // Telefondaki Node 18 (JIT'siz, WebAssembly yok) için uyarlamalar
           import fs from 'node:fs';
           import http from 'node:http';
           import https from 'node:https';
@@ -454,7 +456,6 @@ jobs:
               console[k] = (...a) => { try { fs.appendFileSync(LOG, format(...a) + '\n'); } catch {} };
             }
           }
-          // Yerleşik HTTP istemcisinin WebAssembly yükleyememesi beklenen bir durum
           const report = e => { if (!/WebAssembly/.test(String(e))) console.error('HATA', e); };
           process.on('uncaughtException', report);
           process.on('unhandledRejection', report);
@@ -462,7 +463,6 @@ jobs:
           if (!globalThis.File) globalThis.File = File;
           if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
-          // AbortSignal.timeout polyfill
           if (typeof AbortSignal.timeout !== 'function') {
             AbortSignal.timeout = (ms) => {
               const c = new AbortController();
@@ -483,7 +483,6 @@ jobs:
             };
           }
 
-          // Yerleşik fetch WebAssembly ister; node:http üzerinden yeniden yazılır
           async function send(url, method, headers, body, signal, mode, hop) {
             const u = new URL(url);
             if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new TypeError('desteklenmeyen adres: ' + u.protocol);
